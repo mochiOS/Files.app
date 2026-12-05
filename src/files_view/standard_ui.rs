@@ -96,9 +96,9 @@ pub(super) fn location_target(input: &str, home: &Path) -> PathBuf {
     }
     PathBuf::from(input)
 }
-fn tree_root_title(root: &Path, home: &Path) -> &'static str {
+fn tree_root_title(root: &Path, home: &Path, language: Language) -> &'static str {
     if root == home && root != Path::new("/") {
-        "Home"
+        language.text("Home", "ホーム")
     } else {
         "/"
     }
@@ -128,18 +128,19 @@ fn synchronize(state: &FilesState) {
 fn path_field(layout: &Layout, state: &FilesState) -> TextField {
     TextField::with_interaction(state.controls.path.clone())
         .size(layout.metrics.control_size.into())
-        .placeholder("Location")
+        .placeholder(state.language.text("Location", "場所"))
         .on_submit(state.controls.submit(true))
 }
 fn search_field(layout: &Layout, state: &FilesState) -> TextField {
     TextField::with_interaction(state.controls.search.clone())
         .size(layout.metrics.control_size.into())
-        .placeholder("Search")
+        .placeholder(state.language.text("Search", "検索"))
         .leading_symbol(IconName::Search)
 }
 fn name_field(layout: &Layout, state: &FilesState, edit: &NameEdit) -> TextField {
     TextField::with_interaction(edit.input.clone())
         .size(layout.metrics.control_size.into())
+        .placeholder(state.language.text("File name", "ファイル名"))
         .on_submit(state.controls.submit(false))
 }
 
@@ -176,7 +177,7 @@ fn toolbar(layout: &Layout, state: &FilesState) -> Box<dyn View> {
                 layout,
                 state,
                 HitTarget::Back,
-                "Back",
+                state.language.text("Back", "戻る"),
                 IconName::ChevronLeft,
                 state.browser.can_go_back(),
                 false,
@@ -189,7 +190,7 @@ fn toolbar(layout: &Layout, state: &FilesState) -> Box<dyn View> {
                 layout,
                 state,
                 HitTarget::Forward,
-                "Forward",
+                state.language.text("Forward", "進む"),
                 IconName::ChevronRight,
                 state.browser.can_go_forward(),
                 false,
@@ -208,7 +209,7 @@ fn toolbar(layout: &Layout, state: &FilesState) -> Box<dyn View> {
                 layout,
                 state,
                 HitTarget::ListMode,
-                "List view",
+                state.language.text("List view", "リスト表示"),
                 IconName::LayoutList,
                 true,
                 state.browser.view_mode() == ViewMode::List,
@@ -221,7 +222,7 @@ fn toolbar(layout: &Layout, state: &FilesState) -> Box<dyn View> {
                 layout,
                 state,
                 HitTarget::GridMode,
-                "Icon view",
+                state.language.text("Icon view", "アイコン表示"),
                 IconName::LayoutGrid,
                 true,
                 state.browser.view_mode() == ViewMode::Grid,
@@ -365,7 +366,7 @@ fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
         }
         let indent = (row.depth as f32 * 16.).min((layout.sidebar_width - 90.).max(0.));
         let title = if row.depth == 0 {
-            tree_root_title(state.browser.root_directory(), &state.home_directory).into()
+            tree_root_title(state.browser.root_directory(), &state.home_directory, state.language).into()
         } else {
             row.path
                 .file_name()
@@ -399,9 +400,15 @@ fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
             .size(layout.metrics.control_size.into())
             .style(ButtonStyle::Ghost)
             .accessibility_label(if row.expanded {
-                format!("Collapse {title}")
+                match state.language {
+                    Language::English => format!("Collapse {title}"),
+                    Language::Japanese => format!("{title}を折りたたむ"),
+                }
             } else {
-                format!("Expand {title}")
+                match state.language {
+                    Language::English => format!("Expand {title}"),
+                    Language::Japanese => format!("{title}を展開"),
+                }
             })
             .on_click(state.controls.select(HitTarget::TreeExpand(index)))
         });
@@ -534,7 +541,7 @@ pub(super) fn paint_sidebar(layout: &Layout, state: &FilesState, context: &mut P
     context.display_list.push(DrawCommand::PushClip {
         rect: layout.sidebar,
     });
-    Text::caption("Favorites").tone(TextTone::Secondary).paint(
+    Text::caption(state.language.text("Favorites", "よく使う項目")).tone(TextTone::Secondary).paint(
         Rect::new(
             layout.sidebar.origin.x + 16.,
             layout.sidebar.origin.y + 16. - state.sidebar_scroll,
@@ -809,11 +816,10 @@ pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut P
             height,
         );
         Surface::sidebar().paint(header, context);
-        for (index, title) in ["Name", "Date Modified", "Size", "Kind"]
-            .into_iter()
-            .enumerate()
-        {
-            Text::caption(title)
+        for (index, (english, japanese)) in [
+            ("Name", "名前"), ("Date Modified", "変更日"), ("Size", "サイズ"), ("Kind", "種類"),
+        ].into_iter().enumerate() {
+            Text::caption(state.language.text(english, japanese))
                 .tone(TextTone::Secondary)
                 .center_visible_ink(true)
                 .single_line(true)
@@ -828,9 +834,9 @@ pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut P
             .to_string_lossy();
         Text::styled(
             if state.browser.current_dir() == state.home_directory {
-                "Home"
+                state.language.text("Home", "ホーム")
             } else if title.is_empty() {
-                "Computer"
+                state.language.text("Computer", "コンピューター")
             } else {
                 &title
             },
@@ -863,9 +869,9 @@ pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut P
     }
     if state.browser.entries().is_empty() {
         Text::body(if state.browser.search().is_empty() {
-            "This folder is empty"
+            state.language.text("This folder is empty", "このフォルダーは空です")
         } else {
-            "No matching files"
+            state.language.text("No matching files", "一致するファイルがありません")
         })
         .tone(TextTone::Secondary)
         .alignment(TextAlignment::Center)
@@ -1214,6 +1220,40 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
     use viewkit::platform::KeyModifiers;
+
+    #[test]
+    fn localized_browser_names_controls_without_changing_the_filesystem_paths() {
+        let (root, view) = fixture();
+        for (language, location, search, downloads) in [
+            (Language::English, "Location", "Search", "Downloads"),
+            (Language::Japanese, "場所", "検索", "ダウンロード"),
+        ] {
+            {
+                let mut state = view.state.borrow_mut();
+                state.language = language;
+                state.sidebar_items = sidebar_items(&root, &SidebarBookmarks::default(), language);
+                assert_eq!(state.sidebar_items[2].path, root.join("Downloads"));
+            }
+            for width in [460., 920.] {
+                let bounds = Rect::new(0., 0., width, 640.);
+                let theme = Theme::current();
+                let mut list = viewkit::draw_command::DisplayList::new();
+                let mut text = viewkit::typography::TextMeasurer::new();
+                let mut nodes = Vec::new();
+                view.paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                    .with_viewport_bounds(bounds)
+                    .with_accessibility_nodes(&mut nodes));
+                for label in [location, search, downloads] {
+                    let node = nodes.iter().find(|node| {
+                        node.focusable && node.label.as_deref() == Some(label)
+                    }).unwrap_or_else(|| panic!("Missing control {label} at width {width}"));
+                    assert!(node.bounds.size.width > 0. && node.bounds.size.height > 0.);
+                    assert!(node.bounds.origin.x + node.bounds.size.width <= width + 1.);
+                }
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn fixture() -> (PathBuf, FilesView) {
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -1618,8 +1658,9 @@ mod location_presentation_tests {
                 assert_eq!(location_target(&label, home), path);
                 assert!(!label.contains("/preview/session"));
             }
-            assert_eq!(tree_root_title(home, home), "Home");
-            assert_eq!(tree_root_title(Path::new("/"), home), "/");
+            assert_eq!(tree_root_title(home, home, Language::English), "Home");
+            assert_eq!(tree_root_title(home, home, Language::Japanese), "ホーム");
+            assert_eq!(tree_root_title(Path::new("/"), home, Language::Japanese), "/");
         }
         assert_eq!(
             location_label(Path::new("/home/example2"), Path::new("/home/example")),

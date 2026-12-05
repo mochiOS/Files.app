@@ -14,6 +14,7 @@ use crate::file_clipboard;
 use crate::folder_tree::FolderTree;
 use crate::operations::{Collision, Kind};
 use crate::sidebar::SidebarBookmarks;
+use appcore::localization::Language;
 use appcore::task::{TaskContext, TaskResult, TaskScope, TaskSlot};
 use viewkit::components::{Button, ButtonSize, ButtonStyle, Icon, IconName, Image, Svg, Text};
 use viewkit::draw_command::DrawCommand;
@@ -52,13 +53,13 @@ const CONTEXT_COMMAND_PREVIEW: u32 = 15;
 const CONTEXT_COMMAND_OPEN_WITH_FIRST_HANDLER: u32 = 1_000;
 const CONTEXT_COMMAND_SET_DEFAULT_FIRST_HANDLER: u32 = 2_000;
 
-const DEFAULT_SIDEBAR_DIRECTORIES: [&str; 6] = [
-    "Desktop",
-    "Documents",
-    "Downloads",
-    "Movies",
-    "Music",
-    "Pictures",
+const DEFAULT_SIDEBAR_DIRECTORIES: [(&str, &str); 6] = [
+    ("Desktop", "デスクトップ"),
+    ("Documents", "書類"),
+    ("Downloads", "ダウンロード"),
+    ("Movies", "ムービー"),
+    ("Music", "ミュージック"),
+    ("Pictures", "ピクチャ"),
 ];
 
 #[derive(Clone, Copy)]
@@ -221,14 +222,14 @@ fn load_default_document_icons(
 fn is_default_sidebar_path(home: &Path, path: &Path) -> bool {
     DEFAULT_SIDEBAR_DIRECTORIES
         .iter()
-        .any(|name| home.join(name) == path)
+        .any(|(name, _)| home.join(name) == path)
 }
 
-fn sidebar_items(home: &Path, bookmarks: &SidebarBookmarks) -> Vec<SidebarItem> {
+fn sidebar_items(home: &Path, bookmarks: &SidebarBookmarks, language: Language) -> Vec<SidebarItem> {
     let mut items = DEFAULT_SIDEBAR_DIRECTORIES
         .iter()
-        .filter(|name| !bookmarks.hides_default(&home.join(name)))
-        .map(|name| SidebarItem::new(*name, home.join(name), SidebarIcon::Folder))
+        .filter(|(name, _)| !bookmarks.hides_default(&home.join(name)))
+        .map(|(name, japanese)| SidebarItem::new(language.text(name, japanese), home.join(name), SidebarIcon::Folder))
         .collect::<Vec<_>>();
     for path in bookmarks.paths() {
         if items.iter().any(|item| item.path == *path) {
@@ -271,6 +272,7 @@ enum HitTarget {
 }
 
 struct FilesState {
+    language: Language,
     controls: standard_ui::Controls,
     browser: Browser,
     home_directory: PathBuf,
@@ -330,6 +332,10 @@ enum OperationAction {
 }
 
 impl FilesView {
+    pub(crate) fn language(&self) -> Language {
+        self.state.borrow().language
+    }
+
     pub(crate) fn new() -> Self {
         let initial_directory = std::env::var_os("MOCHIOS_PREVIEW_ROOT")
             .or_else(|| std::env::var_os("HOME"))
@@ -365,16 +371,17 @@ impl FilesView {
         let mut icons = FileIcons::new();
         icons.refresh_documents(browser.entries());
         let sidebar_bookmarks = SidebarBookmarks::load();
-        let sidebar_items = sidebar_items(&home, &sidebar_bookmarks);
+        let language = Language::current();
+        let sidebar_items = sidebar_items(&home, &sidebar_bookmarks, language);
         let folder_tree = FolderTree::new(browser.root_directory().to_path_buf());
         let operation_action = Rc::new(Cell::new(None));
         let operation_buttons = [
-            ("Cancel", OperationAction::Cancel),
-            ("Replace", OperationAction::Replace),
-            ("Keep Both", OperationAction::KeepBoth),
-            ("Skip", OperationAction::Skip),
-            ("Replace All", OperationAction::ReplaceAll),
-            ("Skip All", OperationAction::SkipAll),
+            (language.text("Cancel", "キャンセル"), OperationAction::Cancel),
+            (language.text("Replace", "置き換える"), OperationAction::Replace),
+            (language.text("Keep Both", "両方を残す"), OperationAction::KeepBoth),
+            (language.text("Skip", "スキップ"), OperationAction::Skip),
+            (language.text("Replace All", "すべて置き換える"), OperationAction::ReplaceAll),
+            (language.text("Skip All", "すべてスキップ"), OperationAction::SkipAll),
         ]
         .into_iter()
         .map(|(label, action)| {
@@ -390,6 +397,7 @@ impl FilesView {
             operation_action,
             operation_buttons: Rc::new(operation_buttons),
             state: Rc::new(RefCell::new(FilesState {
+                language,
                 controls: standard_ui::Controls::new(),
                 browser,
                 home_directory: home,
@@ -562,7 +570,7 @@ impl FilesView {
             return false;
         }
         state.sidebar_bookmarks = updated;
-        state.sidebar_items = sidebar_items(&state.home_directory, &state.sidebar_bookmarks);
+        state.sidebar_items = sidebar_items(&state.home_directory, &state.sidebar_bookmarks, state.language);
         state.browser.clear_error();
         true
     }
@@ -588,7 +596,7 @@ impl FilesView {
             return false;
         }
         state.sidebar_bookmarks = updated;
-        state.sidebar_items = sidebar_items(&state.home_directory, &state.sidebar_bookmarks);
+        state.sidebar_items = sidebar_items(&state.home_directory, &state.sidebar_bookmarks, state.language);
         state.browser.clear_error();
         true
     }
@@ -919,11 +927,15 @@ impl View for FilesView {
         paint_toolbar(&layout, &state, context);
         standard_ui::paint_split(&layout, &state, context);
         if state.operation.is_none() {
-            let mut status = format!(
-                "{} items · {} selected",
-                state.browser.entries().len(),
-                state.browser.selection_count()
-            );
+            let item_count = state.browser.entries().len();
+            let selected = state.browser.selection_count();
+            let mut status = match state.language {
+                Language::English => {
+                    let items = if item_count == 1 { "item" } else { "items" };
+                    format!("{item_count} {items} · {selected} selected")
+                }
+                Language::Japanese => format!("{item_count}項目 · {selected}項目を選択中"),
+            };
             if let Some(summary) = &state.operation_summary {
                 status.push_str(" · ");
                 status.push_str(summary);
@@ -2111,13 +2123,13 @@ mod tests {
     #[test]
     fn default_sidebar_uses_standard_home_directories_in_order() {
         let home = Path::new("/home/tester");
-        let items = sidebar_items(home, &SidebarBookmarks::default());
+        let items = sidebar_items(home, &SidebarBookmarks::default(), Language::English);
         assert_eq!(
             items
                 .iter()
                 .map(|item| item.label.as_str())
                 .collect::<Vec<_>>(),
-            DEFAULT_SIDEBAR_DIRECTORIES
+            DEFAULT_SIDEBAR_DIRECTORIES.map(|(name, _)| name)
         );
         assert_eq!(items[0].path, home.join("Desktop"));
         assert_eq!(items[5].path, home.join("Pictures"));
@@ -2130,7 +2142,7 @@ mod tests {
         let view = FilesView::new_with_activation(root.clone(), None, None);
         let mut state = view.state.borrow_mut();
         state.home_directory = root.clone();
-        state.sidebar_items = sidebar_items(&root, &SidebarBookmarks::default());
+        state.sidebar_items = sidebar_items(&root, &SidebarBookmarks::default(), Language::English);
         let downloads = root.join("Downloads");
         let index = state
             .sidebar_items
