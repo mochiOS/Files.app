@@ -569,8 +569,12 @@ fn handle_tree_navigation(
     for row in sidebar_rows(layout, state) {
         row.view.handle_event(row.bounds, &focus, context);
     }
-    context.request_keyboard_focus(bounds);
-    context.request_redraw_in(layout.sidebar);
+    // Scrolling can move this row or make it visible for the first time.
+    // Commit focus against the next accessibility tree, using the row's
+    // identity rather than bounds from the previous frame.
+    let path = &rows[next].path;
+    let identity = state.controls.button(format!("tree:{}", path.display())).identity();
+    context.request_keyboard_focus_after_layout(identity);
     true
 }
 
@@ -1726,6 +1730,58 @@ mod tests {
         assert_eq!(view.current_directory(), root);
         send(&view, key(Key::Enter));
         assert_eq!(view.current_directory(), sibling);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn typeahead_retains_keyboard_focus_after_a_newly_visible_row_is_painted() {
+        use viewkit::{draw_command::DisplayList, event::EventDispatcher, platform::PlatformEvent,
+            typography::TextMeasurer};
+
+        let (root, view) = fixture();
+        for index in 0..28 {
+            std::fs::create_dir(root.join(format!("folder-{index:02}"))).unwrap();
+        }
+        let destination = root.join("zulu");
+        std::fs::create_dir(&destination).unwrap();
+        {
+            let mut state = view.state.borrow_mut();
+            state.folder_tree = FolderTree::new(root.clone());
+            state.folder_tree.toggle(&root).unwrap();
+        }
+        let viewport = Rect::new(0., 0., 920., 480.);
+        let theme = Theme::current();
+        let layout = Layout::with_theme(viewport, WindowEnvironment::default(), &theme);
+        let paint = |text: &mut TextMeasurer| {
+            let mut display = DisplayList::new();
+            let mut nodes = Vec::new();
+            view.paint(viewport, &mut PaintContext::new(&mut display, &theme, &theme.typography, text)
+                .with_viewport_bounds(viewport).with_accessibility_nodes(&mut nodes));
+            nodes
+        };
+        let mut dispatcher = EventDispatcher::new();
+        let mut text = TextMeasurer::new();
+        let before = paint(&mut text);
+        assert!(!before.iter().any(|node| node.label.as_deref() == Some("zulu")));
+        {
+            let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+            dispatcher.dispatch(&view, viewport, &PlatformEvent::Focused(true), &mut context);
+            dispatcher.set_accessibility_nodes(&before);
+            let root_row = tree_row_rect(&layout, &view.state.borrow(), 0);
+            view.handle_event(viewport, &ViewEvent::KeyboardFocusRequested { bounds: Some(root_row) }, &mut context);
+            dispatcher.dispatch(&view, viewport, &PlatformEvent::TextInput { text: "z".into() }, &mut context);
+            assert!(context.focus_visible(), "typeahead is keyboard focus navigation");
+            assert_eq!(view.current_directory(), root);
+        }
+        let after = paint(&mut text);
+        assert!(after.iter().any(|node| node.role == AccessibilityRole::TreeItem
+            && node.label.as_deref() == Some("zulu") && node.focusable));
+        dispatcher.set_accessibility_nodes(&after);
+        let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+        dispatcher.dispatch(&view, viewport, &PlatformEvent::KeyPressed {
+            key: Key::Enter, modifiers: KeyModifiers::default(),
+        }, &mut context);
+        assert_eq!(view.current_directory(), destination);
         std::fs::remove_dir_all(root).unwrap();
     }
 
