@@ -12,6 +12,43 @@ pub(crate) struct FolderRow {
     pub expandable: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TreeMove {
+    Previous,
+    Next,
+    First,
+    Last,
+    Parent,
+    Child,
+}
+
+pub(crate) enum TreeAction {
+    Focus(usize),
+    Toggle(usize),
+}
+
+pub(crate) fn move_focus(rows: &[FolderRow], index: usize, direction: TreeMove) -> Option<TreeAction> {
+    use TreeAction::{Focus, Toggle};
+    let row = rows.get(index)?;
+    match direction {
+        TreeMove::Previous => index.checked_sub(1).map(Focus),
+        TreeMove::Next => (index + 1 < rows.len()).then_some(Focus(index + 1)),
+        TreeMove::First => Some(Focus(0)),
+        TreeMove::Last => Some(Focus(rows.len() - 1)),
+        TreeMove::Parent if row.expanded && row.expandable => Some(Toggle(index)),
+        TreeMove::Parent => rows[..index]
+            .iter()
+            .rposition(|parent| parent.depth < row.depth)
+            .map(Focus),
+        TreeMove::Child if !row.expandable => None,
+        TreeMove::Child if !row.expanded => Some(Toggle(index)),
+        TreeMove::Child => rows
+            .get(index + 1)
+            .filter(|child| child.depth > row.depth)
+            .map(|_| Focus(index + 1)),
+    }
+}
+
 pub(crate) struct FolderTree {
     root: PathBuf,
     expanded: BTreeSet<PathBuf>,

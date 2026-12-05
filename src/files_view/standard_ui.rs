@@ -1,5 +1,6 @@
 //! Files composes standard controls here; filesystem operations stay in FilesView.
 use super::*;
+use crate::folder_tree::{TreeAction, TreeMove, move_focus};
 use viewkit::prelude::{
     ButtonInteractionState, HStack, ListRow, Scroll, ScrollState, SidebarItem as NavigationItem,
     Surface, TextField, TextFieldInteractionState, TextFieldSize, TextTone, Toolbar, VStack,
@@ -376,7 +377,7 @@ fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
             state
                 .controls
                 .button(format!("tree:{}", row.path.display())),
-            title,
+            &title,
         )
         .leading(sidebar_image(state, SidebarIcon::Folder))
         .indent(indent + layout.disclosure_width())
@@ -395,12 +396,12 @@ fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
                 IconName::ChevronRight
             })
             .toolbar()
-        .size(layout.metrics.control_size.into())
+            .size(layout.metrics.control_size.into())
             .style(ButtonStyle::Ghost)
             .accessibility_label(if row.expanded {
-                "Collapse folder"
+                format!("Collapse {title}")
             } else {
-                "Expand folder"
+                format!("Expand {title}")
             })
             .on_click(state.controls.select(HitTarget::TreeExpand(index)))
         });
@@ -454,6 +455,79 @@ impl View for TreeItem {
         }
         self.item.handle_event(bounds, event, context)
     }
+}
+
+fn handle_tree_navigation(
+    layout: &Layout,
+    state: &mut FilesState,
+    event: &ViewEvent,
+    context: &mut EventContext<'_>,
+) -> bool {
+    if state.path_focused || state.search_focused || state.name_edit.is_some() {
+        return false;
+    }
+    // Left, right, Home, and End already arrive as navigation events after KeyPressed.
+    let direction = match event {
+        ViewEvent::ArrowLeft => TreeMove::Parent,
+        ViewEvent::ArrowRight => TreeMove::Child,
+        ViewEvent::Home => TreeMove::First,
+        ViewEvent::End => TreeMove::Last,
+        ViewEvent::KeyPressed {
+            key: Key::ArrowUp,
+            modifiers,
+        } if modifiers.bits() == 0 => TreeMove::Previous,
+        ViewEvent::KeyPressed {
+            key: Key::ArrowDown,
+            modifiers,
+        } if modifiers.bits() == 0 => TreeMove::Next,
+        _ => return false,
+    };
+    let focused = state
+        .controls
+        .buttons
+        .borrow()
+        .iter()
+        .find_map(|(id, button)| {
+            let path = id.strip_prefix("tree:").or_else(|| id.strip_prefix("expand:"))?;
+            button.is_focused().then(|| (path.to_owned(), button.clone()))
+        });
+    let Some((path, interaction)) = focused else {
+        return false;
+    };
+    let rows = state.folder_tree.rows();
+    let Some(index) = rows.iter().position(|row| row.path.to_string_lossy() == path) else {
+        return false;
+    };
+    if tree_row_rect(layout, state, index).intersection(layout.sidebar).is_none() {
+        return false;
+    }
+    let next = match move_focus(&rows, index, direction) {
+        Some(TreeAction::Focus(next)) => next,
+        Some(TreeAction::Toggle(target)) => {
+            FilesView::apply_target(state, layout, Some(HitTarget::TreeExpand(target)));
+            target
+        }
+        None => return true,
+    };
+    interaction.reset();
+    let row = tree_row_rect(layout, state, next);
+    let top = layout.sidebar.origin.y;
+    let bottom = top + layout.sidebar.size.height;
+    if row.origin.y < top {
+        state.sidebar_scroll -= top - row.origin.y;
+    } else if row.origin.y + row.size.height > bottom {
+        state.sidebar_scroll += row.origin.y + row.size.height - bottom;
+    }
+    state.sidebar_scroll = state.sidebar_scroll.clamp(0., maximum_sidebar_scroll(layout, state));
+    state.controls.sidebar_scroll.set_offset(0., state.sidebar_scroll);
+    let bounds = tree_row_rect(layout, state, next);
+    let focus = ViewEvent::KeyboardFocusRequested { bounds: Some(bounds) };
+    for row in sidebar_rows(layout, state) {
+        row.view.handle_event(row.bounds, &focus, context);
+    }
+    context.request_keyboard_focus(bounds);
+    context.request_redraw_in(layout.sidebar);
+    true
 }
 
 pub(super) fn paint_sidebar(layout: &Layout, state: &FilesState, context: &mut PaintContext<'_>) {
@@ -844,6 +918,9 @@ pub(super) fn handle(
     event: &ViewEvent,
     context: &mut EventContext<'_>,
 ) -> bool {
+    if handle_tree_navigation(layout, &mut files.state.borrow_mut(), event, context) {
+        return true;
+    }
     let mut consumed = false;
     {
         let state = files.state.borrow();
@@ -1459,6 +1536,46 @@ mod tests {
         );
         send(&view, key(Key::Enter));
         assert_eq!(view.current_directory(), root.join("child"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn folder_tree_keeps_navigation_keys_on_the_focused_branch() {
+        let (root, view) = fixture();
+        let child = root.join("child");
+        let sibling = root.join("second");
+        std::fs::create_dir(&sibling).unwrap();
+        view.state.borrow_mut().folder_tree = FolderTree::new(root.clone());
+        let layout = Layout::new(Rect::new(0., 0., 920., 640.));
+        let bounds = tree_row_rect(&layout, &view.state.borrow(), 0);
+        send(
+            &view,
+            ViewEvent::KeyboardFocusRequested {
+                bounds: Some(bounds),
+            },
+        );
+
+        send(&view, key(Key::ArrowRight));
+        assert_eq!(view.state.borrow().folder_tree.rows().len(), 1);
+        send(&view, ViewEvent::ArrowRight);
+        assert_eq!(view.state.borrow().folder_tree.rows().len(), 3);
+        send(&view, ViewEvent::ArrowRight);
+        assert!(
+            view.state.borrow().controls.button(format!("tree:{}", child.display())).is_focused()
+        );
+        send(&view, key(Key::ArrowDown));
+        assert!(
+            view.state.borrow().controls.button(format!("tree:{}", sibling.display())).is_focused()
+        );
+        send(&view, ViewEvent::Home);
+        send(&view, ViewEvent::ArrowLeft);
+        assert_eq!(view.state.borrow().folder_tree.rows().len(), 1);
+        send(&view, ViewEvent::ArrowRight);
+        send(&view, ViewEvent::End);
+        assert_eq!(view.state.borrow().browser.selected(), None);
+        assert_eq!(view.current_directory(), root);
+        send(&view, key(Key::Enter));
+        assert_eq!(view.current_directory(), sibling);
         std::fs::remove_dir_all(root).unwrap();
     }
 
