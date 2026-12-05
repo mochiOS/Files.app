@@ -496,8 +496,14 @@ impl FilesView {
         let Some(path) = state.sidebar_items.get(index).map(|item| item.path.clone()) else {
             return false;
         };
-        if path.is_dir() {
+        if path.is_dir() || is_default_sidebar_path(&state.home_directory, &path) {
             return Self::navigate(state, path);
+        }
+        if !path.is_file() {
+            state
+                .browser
+                .report_error(format!("Cannot open {}", path.display()));
+            return false;
         }
         let Some(parent) = path.parent().map(Path::to_path_buf) else {
             return false;
@@ -871,7 +877,7 @@ impl View for FilesView {
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         self.advance_operation();
-        let layout = Layout::with_environment(bounds, context.environment());
+        let layout = Layout::with_theme(bounds, context.environment(), context.theme);
         {
             let mut state = self.state.borrow_mut();
             state.scroll = state.scroll.clamp(0.0, maximum_scroll(&layout, &state));
@@ -1686,6 +1692,7 @@ struct Layout {
     input: InputMode,
     metrics: InteractionMetrics,
     stacked_toolbar: bool,
+    toolbar_field_width: f32,
     favorite_pitch: f32,
     tree_pitch: f32,
     bounds: Rect,
@@ -1701,9 +1708,11 @@ impl Layout {
         Self::with_environment(bounds, WindowEnvironment::default())
     }
     fn with_environment(bounds: Rect, environment: WindowEnvironment) -> Self {
-        let theme = Theme::current();
+        Self::with_theme(bounds, environment, &Theme::current())
+    }
+    fn with_theme(bounds: Rect, environment: WindowEnvironment, theme: &Theme) -> Self {
         let bounds = environment.content_bounds(bounds);
-        let metrics = InteractionMetrics::new(&theme, environment.input_mode);
+        let metrics = InteractionMetrics::new(theme, environment.input_mode);
         let touch = environment.input_mode == InputMode::Touch;
         let stacked_toolbar = touch
             && bounds.size.width
@@ -1734,12 +1743,13 @@ impl Layout {
         } else {
             theme.layout.navigation_sidebar_width
         })
-        .content_regions(body, &theme);
+        .content_regions(body, theme);
         let sidebar_width = sidebar.size.width;
         Self {
             input: environment.input_mode,
             metrics,
             stacked_toolbar,
+            toolbar_field_width: theme.layout.form_control_width,
             favorite_pitch: metrics.sidebar_row_height,
             tree_pitch: if touch { metrics.row_height } else { 32.0 },
             bounds,
@@ -2085,6 +2095,35 @@ mod tests {
         );
         assert_eq!(items[0].path, home.join("Desktop"));
         assert_eq!(items[5].path, home.join("Pictures"));
+    }
+
+    #[test]
+    fn default_sidebar_navigation_handles_missing_and_existing_folders() {
+        let root = std::env::temp_dir().join(format!("files-sidebar-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let view = FilesView::new_with_activation(root.clone(), None, None);
+        let mut state = view.state.borrow_mut();
+        state.home_directory = root.clone();
+        state.sidebar_items = sidebar_items(&root, &SidebarBookmarks::default());
+        let downloads = root.join("Downloads");
+        let index = state
+            .sidebar_items
+            .iter()
+            .position(|item| item.path == downloads)
+            .unwrap();
+
+        assert!(!FilesView::activate_sidebar_item(&mut state, index));
+        assert_eq!(state.browser.current_dir(), root);
+        assert_eq!(state.browser.selection_count(), 0);
+        assert!(!state.browser.can_go_back());
+
+        std::fs::create_dir(&downloads).unwrap();
+        assert!(FilesView::activate_sidebar_item(&mut state, index));
+        assert_eq!(state.browser.current_dir(), downloads);
+        assert_eq!(state.browser.selection_count(), 0);
+        assert!(state.browser.go_back());
+        assert_eq!(state.browser.current_dir(), root);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

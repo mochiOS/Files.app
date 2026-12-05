@@ -241,7 +241,7 @@ fn toolbar(layout: &Layout, state: &FilesState) -> Box<dyn View> {
             navigation.child(
                 search_field(layout, state)
                     .layout()
-                    .width(Theme::current().layout.form_control_width)
+                    .width(layout.toolbar_field_width)
                     .flex_shrink(1.),
             ),
         ))
@@ -1072,16 +1072,18 @@ mod tests {
             accessibility::AccessibilityRole, draw_command::DisplayList, typography::TextMeasurer,
         };
         let (root, view) = fixture();
-        for theme in [Theme::LIGHT, Theme::DARK] {
+        for theme in [Theme::LIGHT, Theme::DARK, Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
             for width in [640., 920., 1280.] {
                 let mut list = DisplayList::new();
                 let mut nodes = Vec::new();
                 let mut text = TextMeasurer::new();
-                let bounds = Rect::new(0., 0., width, theme.layout.top_bar_height);
-                toolbar(
-                    &Layout::new(Rect::new(0., 0., width, 640.)),
-                    &view.state.borrow(),
-                )
+                let layout = Layout::with_theme(
+                    Rect::new(0., 0., width, 640.),
+                    WindowEnvironment::default(),
+                    &theme,
+                );
+                let bounds = layout.toolbar;
+                toolbar(&layout, &view.state.borrow())
                 .paint(
                     bounds,
                     &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
