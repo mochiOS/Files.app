@@ -1,6 +1,6 @@
 //! Files composes standard controls here; filesystem operations stay in FilesView.
 use super::*;
-use crate::folder_tree::{TreeAction, TreeMove, move_focus};
+use crate::folder_tree::{TreeAction, TreeMove, TreeTypeAhead, move_focus};
 use viewkit::prelude::{
     ButtonInteractionState, HStack, ListRow, Scroll, ScrollState, SidebarItem as NavigationItem,
     Surface, TextField, TextFieldInteractionState, TextFieldSize, TextTone, Toolbar, VStack,
@@ -14,6 +14,7 @@ pub(super) struct Controls {
     pending: Rc<RefCell<Vec<Action>>>,
     content_scroll: ScrollState,
     sidebar_scroll: ScrollState,
+    tree_typeahead: TreeTypeAhead,
 }
 
 enum Action {
@@ -31,6 +32,7 @@ impl Controls {
             pending: Rc::new(RefCell::new(Vec::new())),
             content_scroll: ScrollState::new(),
             sidebar_scroll: ScrollState::new(),
+            tree_typeahead: TreeTypeAhead::default(),
         }
     }
     fn button(&self, key: impl Into<String>) -> ButtonInteractionState {
@@ -470,23 +472,29 @@ fn handle_tree_navigation(
     event: &ViewEvent,
     context: &mut EventContext<'_>,
 ) -> bool {
-    if state.path_focused || state.search_focused || state.name_edit.is_some() {
+    if state.path_focused
+        || state.search_focused
+        || state.name_edit.is_some()
+        || matches!(event, ViewEvent::PointerPressed { .. } | ViewEvent::FocusChanged { focused: false })
+    {
+        state.controls.tree_typeahead.clear();
         return false;
     }
     // Left, right, Home, and End already arrive as navigation events after KeyPressed.
     let direction = match event {
-        ViewEvent::ArrowLeft => TreeMove::Parent,
-        ViewEvent::ArrowRight => TreeMove::Child,
-        ViewEvent::Home => TreeMove::First,
-        ViewEvent::End => TreeMove::Last,
+        ViewEvent::ArrowLeft => Some(TreeMove::Parent),
+        ViewEvent::ArrowRight => Some(TreeMove::Child),
+        ViewEvent::Home => Some(TreeMove::First),
+        ViewEvent::End => Some(TreeMove::Last),
         ViewEvent::KeyPressed {
             key: Key::ArrowUp,
             modifiers,
-        } if modifiers.bits() == 0 => TreeMove::Previous,
+        } if modifiers.bits() == 0 => Some(TreeMove::Previous),
         ViewEvent::KeyPressed {
             key: Key::ArrowDown,
             modifiers,
-        } if modifiers.bits() == 0 => TreeMove::Next,
+        } if modifiers.bits() == 0 => Some(TreeMove::Next),
+        ViewEvent::TextInput { .. } => None,
         _ => return false,
     };
     let focused = state
@@ -499,6 +507,7 @@ fn handle_tree_navigation(
             button.is_focused().then(|| (path.to_owned(), button.clone()))
         });
     let Some((path, interaction)) = focused else {
+        state.controls.tree_typeahead.clear();
         return false;
     };
     let rows = state.folder_tree.rows();
@@ -508,7 +517,22 @@ fn handle_tree_navigation(
     if tree_row_rect(layout, state, index).intersection(layout.sidebar).is_none() {
         return false;
     }
-    let next = match move_focus(&rows, index, direction) {
+    let action = match (direction, event) {
+        (Some(direction), _) => {
+            state.controls.tree_typeahead.clear();
+            move_focus(&rows, index, direction)
+        }
+        (None, ViewEvent::TextInput { text }) => {
+            let title = tree_root_title(
+                state.browser.root_directory(), &state.home_directory, state.language,
+            );
+            state.controls.tree_typeahead
+                .find(&rows, index, title, text, Instant::now())
+                .map(TreeAction::Focus)
+        }
+        _ => return false,
+    };
+    let next = match action {
         Some(TreeAction::Focus(next)) => next,
         Some(TreeAction::Toggle(target)) => {
             FilesView::apply_target(state, layout, Some(HitTarget::TreeExpand(target)));
@@ -1575,6 +1599,25 @@ mod tests {
         );
         send(&view, key(Key::Enter));
         assert_eq!(view.current_directory(), root.join("child"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn folder_tree_typing_moves_focus_until_enter_opens_the_folder() {
+        let (root, view) = fixture();
+        let japanese = root.join("資料");
+        std::fs::create_dir(&japanese).unwrap();
+        view.state.borrow_mut().folder_tree = FolderTree::new(root.clone());
+        let layout = Layout::new(Rect::new(0., 0., 920., 640.));
+        let bounds = tree_row_rect(&layout, &view.state.borrow(), 0);
+        send(&view, ViewEvent::KeyboardFocusRequested { bounds: Some(bounds) });
+        send(&view, ViewEvent::ArrowRight);
+
+        send(&view, ViewEvent::TextInput { text: "資".into() });
+        assert!(view.state.borrow().controls.button(format!("tree:{}", japanese.display())).is_focused());
+        assert_eq!(view.current_directory(), root);
+        send(&view, key(Key::Enter));
+        assert_eq!(view.current_directory(), japanese);
         std::fs::remove_dir_all(root).unwrap();
     }
 
