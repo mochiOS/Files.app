@@ -114,15 +114,21 @@ impl Browser {
     }
 
     pub(crate) fn entries(&self) -> Vec<&FileEntry> {
-        if self.search.is_empty() {
-            return self.entries.iter().collect();
-        }
-
         let query = self.search.to_ascii_lowercase();
         self.entries
             .iter()
-            .filter(|entry| entry.name.to_ascii_lowercase().contains(&query))
+            .filter(|entry| Self::matches_search(entry, &query))
             .collect()
+    }
+
+    fn matches_search(entry: &FileEntry, query: &str) -> bool {
+        query.is_empty() || entry.name.to_ascii_lowercase().contains(query)
+    }
+
+    pub(crate) fn selected_visible_entry(&self) -> Option<&FileEntry> {
+        let path = self.selected()?;
+        let entry = self.entries.iter().find(|entry| entry.path == path)?;
+        Self::matches_search(entry, &self.search.to_ascii_lowercase()).then_some(entry)
     }
 
     pub(crate) fn selected(&self) -> Option<&Path> {

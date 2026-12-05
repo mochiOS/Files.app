@@ -439,6 +439,12 @@ impl FilesView {
         self.state.borrow_mut().browser.report_error(message);
     }
 
+    pub(crate) fn can_activate_selected(&self) -> bool {
+        let state = self.state.borrow();
+        state.browser.selected_visible_entry()
+            .is_some_and(|entry| Self::can_open_entry(&state, entry))
+    }
+
     pub(crate) fn activate_selected(&self) -> bool {
         Self::open_selected(&mut self.state.borrow_mut())
     }
@@ -481,16 +487,20 @@ impl FilesView {
         true
     }
 
+    fn can_open_entry(state: &FilesState, entry: &FileEntry) -> bool {
+        entry.is_directory()
+            || state.file_acceptance.as_ref().is_none_or(|accepts| accepts(&entry.path))
+    }
+
     fn open_path(state: &mut FilesState, entry: &FileEntry) -> bool {
         if entry.is_directory() {
             return Self::navigate(state, entry.path.clone());
         }
-        if state
-            .file_acceptance
-            .as_ref()
-            .is_some_and(|accepts| !accepts(&entry.path))
-        {
-            state.browser.report_error("This file type is not allowed");
+        if !Self::can_open_entry(state, entry) {
+            state.browser.report_error(state.language.text(
+                "This file type is not allowed",
+                "このファイル形式は開けません。",
+            ));
             return true;
         }
         if let Some(activate) = state.file_activation.clone() {
@@ -513,16 +523,7 @@ impl FilesView {
     }
 
     fn open_selected(state: &mut FilesState) -> bool {
-        let Some(path) = state.browser.selected().map(Path::to_path_buf) else {
-            return false;
-        };
-        let Some(entry) = state
-            .browser
-            .entries()
-            .into_iter()
-            .find(|entry| entry.path == path)
-            .cloned()
-        else {
+        let Some(entry) = state.browser.selected_visible_entry().cloned() else {
             return false;
         };
         Self::open_path(state, &entry)
