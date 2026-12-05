@@ -1266,7 +1266,7 @@ mod tests {
         std::fs::write(root.join("note.txt"), "hello").unwrap();
         (
             root.clone(),
-            FilesView::new_with_activation(root, None, None),
+            FilesView::new_with_activation(root, Language::English, None, None),
         )
     }
     fn send(view: &FilesView, event: ViewEvent) {

@@ -16,6 +16,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
+use appcore::localization::Language;
 use appcore::prelude::ContentType;
 use files_view::FilesView;
 use mochios_workspace_protocol as workspace_protocol;
@@ -63,6 +64,7 @@ static SYSTEM_PANEL_COMPLETED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct SystemPanelBody {
+    language: Language,
     files: FilesView,
     name_field: Option<Rc<TextField>>,
     cancel: Rc<Button>,
@@ -70,12 +72,20 @@ struct SystemPanelBody {
     overwrite: Rc<RefCell<Option<Rc<dyn View>>>>,
 }
 
+struct PanelLayout {
+    content: Rect,
+    footer: Rect,
+    cancel: Rect,
+    accept: Rect,
+    name: Option<(Rect, Rect)>,
+}
+
 impl SystemPanelBody {
-    fn new(configuration: SystemPanelConfiguration) -> Self {
+    fn new(configuration: SystemPanelConfiguration, language: Language) -> Self {
         let initial_directory = panel_initial_directory(&configuration);
         let overwrite = Rc::new(RefCell::new(None));
         let cancel_configuration = configuration.clone();
-        let cancel = Button::new("Cancel")
+        let cancel = Button::new(language.text("Cancel", "キャンセル"))
             .size(ButtonSize::Small)
             .style(ButtonStyle::Standard)
             .on_click(move || {
@@ -87,19 +97,25 @@ impl SystemPanelBody {
             let allowed_content_types = configuration.allowed_content_types.clone();
             let files = FilesView::new_picker(
                 initial_directory,
+                language,
                 move |path| path_matches_content_types(path, &allowed_content_types),
                 move |path| complete_system_panel(&activated_configuration, 0, path),
             );
             let accept_files = files.clone();
-            let accept = Button::new(if configuration.mode == workspace_protocol::FILE_PANEL_MODE_EDIT { "Open for Editing" } else { "Open" })
+            let accept = Button::new(if configuration.mode == workspace_protocol::FILE_PANEL_MODE_EDIT {
+                language.text("Open for Editing", "編集用に開く")
+            } else {
+                language.text("Open", "開く")
+            })
                 .size(ButtonSize::Small)
                 .style(ButtonStyle::Accent)
                 .on_click(move || {
                     if !accept_files.activate_selected() {
-                        accept_files.report_error("Select a file to open");
+                        accept_files.report_error(language.text("Select a file to open", "開くファイルを選択してください。"));
                     }
                 });
             Self {
+                language,
                 files,
                 name_field: None,
                 cancel: Rc::new(cancel),
@@ -114,6 +130,7 @@ impl SystemPanelBody {
             let activated_name = name.clone();
             let files = FilesView::new_picker(
                 initial_directory,
+                language,
                 |_| true,
                 move |path| {
                     if let Some(file_name) = path.file_name().and_then(|value| value.to_str()) {
@@ -129,7 +146,7 @@ impl SystemPanelBody {
             let submit_overwrite = overwrite.clone();
             let name_field = TextField::with_interaction(name.clone())
                 .size(TextFieldSize::Small)
-                .placeholder("File name")
+                .placeholder(language.text("File name", "ファイル名"))
                 .on_submit(move || {
                     complete_save_selection(
                         &submit_configuration,
@@ -142,7 +159,7 @@ impl SystemPanelBody {
             let accept_files = files.clone();
             let accept_name = name;
             let accept_overwrite = overwrite.clone();
-            let accept = Button::new("Save")
+            let accept = Button::new(language.text("Save", "保存"))
                 .size(ButtonSize::Small)
                 .style(ButtonStyle::Accent)
                 .on_click(move || {
@@ -154,6 +171,7 @@ impl SystemPanelBody {
                     );
                 });
             Self {
+                language,
                 files,
                 name_field: Some(Rc::new(name_field)),
                 cancel: Rc::new(cancel),
@@ -163,35 +181,48 @@ impl SystemPanelBody {
         }
     }
 
-    fn layout(bounds: Rect) -> (Rect, Rect, Rect, Option<Rect>) {
-        let footer_height = 58.0_f32.min(bounds.size.height);
-        let footer = Rect::new(
-            bounds.origin.x,
-            bounds.origin.y + bounds.size.height - footer_height,
-            bounds.size.width,
-            footer_height,
-        );
-        let content = Rect::new(
-            bounds.origin.x,
-            bounds.origin.y,
-            bounds.size.width,
-            (bounds.size.height - footer_height).max(0.0),
-        );
-        let button_y = footer.origin.y + (footer.size.height - 30.0) / 2.0;
-        let accept = Rect::new(
-            footer.origin.x + footer.size.width - 100.0,
-            button_y,
-            84.0,
-            30.0,
-        );
-        let cancel = Rect::new(accept.origin.x - 96.0, button_y, 84.0, 30.0);
-        let name = Rect::new(
-            footer.origin.x + 92.0,
-            button_y,
-            (cancel.origin.x - footer.origin.x - 108.0).max(120.0),
-            30.0,
-        );
-        (content, cancel, accept, Some(name))
+    fn name_label(&self) -> Text {
+        Text::label(self.language.text("Save As:", "ファイル名")).single_line(true)
+    }
+
+    fn panel_layout(&self, bounds: Rect, context: &mut MeasureContext<'_>) -> PanelLayout {
+        let theme = context.theme;
+        let padding = theme.spacing.medium.min(bounds.size.width * 0.1).min(bounds.size.height * 0.1);
+        let width = (bounds.size.width - 2.0 * padding).max(0.0);
+        let gap = theme.spacing.small.min(width * 0.1);
+        let unconstrained = Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY));
+        let cancel_size = self.cancel.measure(unconstrained, context);
+        let accept_size = self.accept.measure(unconstrained, context);
+        let cancel_width = cancel_size.width.min((width - gap) / 2.0);
+        let accept_width = accept_size.width.min(width - gap - cancel_width);
+        let label = self.name_label().measure(unconstrained, context);
+        let actions_width = cancel_width + gap + accept_width;
+        let name_min = label.width + gap + theme.layout.compact_form_control_width;
+        let stacked = self.name_field.is_some() && actions_width + gap + name_min > width;
+        let rows = if stacked { 2.0 } else { 1.0 };
+        let between_rows = if stacked { gap } else { 0.0 };
+        let row_height = cancel_size.height.max(accept_size.height).max(label.height)
+            .min(((bounds.size.height - 2.0 * padding - between_rows) / rows).max(0.0));
+        let footer_height = (2.0 * padding + rows * row_height + between_rows).min(bounds.size.height);
+        let content = Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height - footer_height);
+        let footer = Rect::new(bounds.origin.x, bounds.origin.y + content.size.height, bounds.size.width, footer_height);
+        let left = footer.origin.x + padding;
+        let right = footer.origin.x + footer.size.width - padding;
+        let button_y = footer.origin.y + padding + (rows - 1.0) * row_height + between_rows;
+        let accept = Rect::new(right - accept_width, button_y, accept_width, row_height);
+        let cancel = Rect::new(accept.origin.x - gap - cancel_width, button_y, cancel_width, row_height);
+        let name = self.name_field.as_ref().map(|_| {
+            let name_right = if stacked { right } else { cancel.origin.x - gap };
+            let name_width = (name_right - left).max(0.0);
+            let label_width = label.width.min((name_width - gap).max(0.0) / 2.0);
+            let height = label.height.min(row_height);
+            let y = footer.origin.y + padding;
+            (
+                Rect::new(left, y + (row_height - height) / 2.0, label_width, height),
+                Rect::new(left + label_width + gap, y, (name_width - label_width - gap).max(0.0), row_height),
+            )
+        });
+        PanelLayout { content, footer, cancel, accept, name }
     }
 }
 
@@ -218,26 +249,27 @@ fn save_destination(
     directory: &Path,
     value: &str,
     allowed: &[ContentType],
+    language: Language,
 ) -> Result<SaveDestination, String> {
     if value.is_empty() || value == "." || value == ".." || value.contains(['/', '\0']) {
-        return Err("Enter a valid file name".into());
+        return Err(language.text("Enter a valid file name", "ファイル名を確認してください。").into());
     }
     let destination = directory.join(value);
     if !path_matches_content_types(&destination, allowed) {
-        return Err("This file type is not allowed".into());
+        return Err(language.text("This file type is not allowed", "このファイル形式は保存できません。").into());
     }
     match std::fs::symlink_metadata(&destination) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            Err("Choose a regular file rather than a symbolic link".into())
+            Err(language.text("Choose a regular file rather than a symbolic link", "シンボリックリンクではなく通常のファイルを選択してください。").into())
         }
         Ok(metadata) if !metadata.is_file() => {
-            Err("A folder or special file already uses this name".into())
+            Err(language.text("A folder or special file already uses this name", "同じ名前のフォルダーまたは特殊ファイルが存在します。").into())
         }
         Ok(_) => Ok(SaveDestination::Existing(destination)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Ok(SaveDestination::New(destination))
         }
-        Err(error) => Err(format!("Cannot inspect the destination: {error}")),
+        Err(error) => Err(format!("{} {error}", language.text("Cannot inspect the destination.", "保存先を確認できませんでした。"))),
     }
 }
 
@@ -250,10 +282,12 @@ fn complete_save_selection(
     if overwrite.borrow().is_some() {
         return;
     }
+    let language = files.language();
     match save_destination(
         &files.current_directory(),
         &name.value(),
         &configuration.allowed_content_types,
+        language,
     ) {
         Err(error) => {
             files.report_error(error);
@@ -265,22 +299,19 @@ fn complete_save_selection(
             }
         }
         Ok(SaveDestination::Existing(destination)) => {
-            // Reuse ViewKit's omochi dialog, typography, spacing and buttons.
-            // Weak references avoid a prompt -> callback -> prompt ownership cycle.
+            // Weak references keep the dialog and its callbacks from retaining one another.
             let cancel = Rc::downgrade(overwrite);
             let dismiss = cancel.clone();
             let replace = cancel.clone();
             let configuration = configuration.clone();
             let files = files.clone();
-            let title = format!(
-                "Replace “{}”?",
-                destination
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            );
+            let file_name = destination.file_name().unwrap_or_default().to_string_lossy();
+            let title = match language {
+                Language::English => format!("Replace “{file_name}”?"),
+                Language::Japanese => format!("「{file_name}」を置き換えますか？"),
+            };
             let cancel_button =
-                Button::new("Cancel")
+                Button::new(language.text("Cancel", "キャンセル"))
                     .style(ButtonStyle::Standard)
                     .on_click(move || {
                         if let Some(prompt) = cancel.upgrade() {
@@ -288,7 +319,7 @@ fn complete_save_selection(
                         }
                     });
             let replace_button =
-                Button::new("Replace")
+                Button::new(language.text("Replace", "置き換える"))
                     .style(ButtonStyle::Primary)
                     .on_click(move || {
                         if let Some(prompt) = replace.upgrade() {
@@ -303,6 +334,7 @@ fn complete_save_selection(
                             destination.parent().unwrap(),
                             file_name,
                             &configuration.allowed_content_types,
+                            language,
                         ) {
                             Ok(_) => {
                                 if let Err(error) =
@@ -318,7 +350,10 @@ fn complete_save_selection(
                 .gap(StackGap::Medium)
                 .alignment(StackAlignment::Stretch)
                 .child(Text::styled(title.clone(), TextRole::TitleSmall))
-                .child(Text::body("A file with this name already exists. Replacing it will overwrite its contents."))
+                .child(Text::body(language.text(
+                    "A file with this name already exists. Replacing it will overwrite its contents.",
+                    "同じ名前のファイルがあります。置き換えると、現在の内容が上書きされます。",
+                )))
                 .child(Spacer::new())
                 .child(HStack::new()
                     .gap(StackGap::Small)
@@ -369,24 +404,19 @@ impl View for SystemPanelBody {
     }
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        let (content, cancel, accept, name) = Self::layout(bounds);
-        self.files.paint(content, context);
-        let footer = Rect::new(
-            bounds.origin.x,
-            content.origin.y + content.size.height,
-            bounds.size.width,
-            bounds.size.height - content.size.height,
-        );
-        Surface::pane().paint(footer, context);
-        if let (Some(field), Some(name)) = (self.name_field.as_ref(), name) {
-            Text::label("Save As:").paint(
-                Rect::new(name.origin.x - 76.0, name.origin.y + 5.0, 68.0, 20.0),
-                context,
-            );
-            field.paint(name, context);
+        let layout = self.panel_layout(bounds, &mut MeasureContext {
+            theme: context.theme,
+            typography: context.typography,
+            text_measurer: context.text_measurer,
+        });
+        self.files.paint(layout.content, context);
+        Surface::pane().paint(layout.footer, context);
+        if let (Some(field), Some((label, value))) = (self.name_field.as_ref(), layout.name) {
+            self.name_label().paint(label, context);
+            field.paint(value, context);
         }
-        self.cancel.paint(cancel, context);
-        self.accept.paint(accept, context);
+        self.cancel.paint(layout.cancel, context);
+        self.accept.paint(layout.accept, context);
         if let Some(prompt) = self.overwrite.borrow().as_ref() {
             prompt.paint(overwrite_bounds(bounds, context.theme), context);
         }
@@ -404,18 +434,18 @@ impl View for SystemPanelBody {
             context.request_redraw_in(bounds);
             return EventResult::Consumed;
         }
-        let (content, cancel, accept, name) = Self::layout(bounds);
+        let layout = self.panel_layout(bounds, &mut context.measure_context());
         let mut result = self
             .cancel
-            .handle_event(cancel, event, context)
-            .merge(self.accept.handle_event(accept, event, context));
-        if let (Some(field), Some(name)) = (self.name_field.as_ref(), name) {
-            result = result.merge(field.handle_event(name, event, context));
+            .handle_event(layout.cancel, event, context)
+            .merge(self.accept.handle_event(layout.accept, event, context));
+        if let (Some(field), Some((_, value))) = (self.name_field.as_ref(), layout.name) {
+            result = result.merge(field.handle_event(value, event, context));
         }
         if result.is_consumed() {
             return result;
         }
-        result.merge(self.files.handle_event(content, event, context))
+        result.merge(self.files.handle_event(layout.content, event, context))
     }
 }
 
@@ -433,6 +463,7 @@ impl App for SystemPanelApp {
                     .get()
                     .expect("system panel configuration")
                     .clone(),
+                Language::current(),
             ),
         }
     }
@@ -648,26 +679,71 @@ mod save_panel_tests {
         fs::write(directory.0.join("existing.txt"), b"original").unwrap();
         fs::create_dir(directory.0.join("folder")).unwrap();
         assert_eq!(
-            save_destination(&directory.0, "new.txt", &[]).unwrap(),
+            save_destination(&directory.0, "new.txt", &[], Language::English).unwrap(),
             SaveDestination::New(directory.0.join("new.txt"))
         );
         assert_eq!(
-            save_destination(&directory.0, "existing.txt", &[]).unwrap(),
+            save_destination(&directory.0, "existing.txt", &[], Language::English).unwrap(),
             SaveDestination::Existing(directory.0.join("existing.txt"))
         );
         for name in ["", ".", "..", "../outside", "nul\0name", "folder"] {
             assert!(
-                save_destination(&directory.0, name, &[]).is_err(),
+                save_destination(&directory.0, name, &[], Language::English).is_err(),
                 "{name:?}"
             );
         }
         let png = ContentType::parse("image/png").unwrap();
-        assert!(save_destination(&directory.0, "existing.txt", &[png]).is_err());
+        assert!(save_destination(&directory.0, "existing.txt", &[png], Language::English).is_err());
         assert_eq!(
             fs::read(directory.0.join("existing.txt")).unwrap(),
             b"original"
         );
         assert!(!directory.0.join("new.txt").exists());
+    }
+
+    #[test]
+    fn the_save_footer_exposes_localized_controls_without_overlapping_at_narrow_widths() {
+        let directory = Directory::new();
+        for (language, cancel, save, filename) in [
+            (Language::English, "Cancel", "Save", "File name"),
+            (Language::Japanese, "キャンセル", "保存", "ファイル名"),
+        ] {
+            let panel = SystemPanelBody::new(SystemPanelConfiguration {
+                workspace_endpoint: 0,
+                token: [0; workspace_protocol::FILE_PANEL_TOKEN_LEN],
+                mode: workspace_protocol::FILE_PANEL_MODE_SAVE,
+                title: "Save As".into(),
+                initial_directory: directory.0.to_string_lossy().into_owned(),
+                suggested_name: String::new(),
+                allowed_content_types: vec![],
+            }, language);
+            for width in [360.0, 920.0] {
+                let bounds = Rect::new(0.0, 0.0, width, 480.0);
+                let theme = Theme::current();
+                let mut text = viewkit::typography::TextMeasurer::new();
+                let layout = panel.panel_layout(bounds, &mut MeasureContext {
+                    theme: &theme,
+                    typography: &theme.typography,
+                    text_measurer: &mut text,
+                });
+                let (label, field) = layout.name.unwrap();
+                assert!(field.size.width >= theme.layout.compact_form_control_width);
+                assert!(label.origin.x + label.size.width <= field.origin.x);
+                assert!(field.intersection(layout.cancel).is_none());
+                assert!(field.intersection(layout.accept).is_none());
+                assert!(layout.cancel.origin.x + layout.cancel.size.width <= layout.accept.origin.x);
+
+                let mut list = viewkit::draw_command::DisplayList::new();
+                let mut nodes = Vec::new();
+                panel.paint(bounds,
+                    &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                        .with_viewport_bounds(bounds)
+                        .with_accessibility_nodes(&mut nodes));
+                for label in [cancel, save, filename] {
+                    assert!(nodes.iter().any(|node| node.focusable && node.label.as_deref() == Some(label)));
+                }
+            }
+        }
     }
 
     #[test]
@@ -682,7 +758,7 @@ mod save_panel_tests {
             initial_directory: directory.0.to_string_lossy().into_owned(),
             suggested_name: "existing.txt".into(),
             allowed_content_types: vec![],
-        });
+        }, Language::Japanese);
         let bounds = Rect::new(0.0, 0.0, 920.0, 640.0);
         let theme = Theme::current();
         let mut measurer = viewkit::typography::TextMeasurer::new();
@@ -691,9 +767,9 @@ mod save_panel_tests {
             bounds,
             &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer),
         );
-        let (_, _, accept, _) = SystemPanelBody::layout(bounds);
-        let position = Point::new(accept.origin.x + 20.0, accept.origin.y + 10.0);
         let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
+        let accept = panel.panel_layout(bounds, &mut context.measure_context()).accept;
+        let position = Point::new(accept.origin.x + 20.0, accept.origin.y + 10.0);
         panel.handle_event(
             bounds,
             &ViewEvent::PointerPressed {
@@ -740,7 +816,7 @@ mod save_panel_tests {
             directory.0.join("link.txt"),
         )
         .unwrap();
-        assert!(save_destination(&directory.0, "link.txt", &[]).is_err());
+        assert!(save_destination(&directory.0, "link.txt", &[], Language::English).is_err());
         assert!(!directory.0.join("missing.txt").exists());
     }
 }

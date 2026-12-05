@@ -342,16 +342,18 @@ impl FilesView {
             .map(PathBuf::from)
             .filter(|path| path.is_dir())
             .unwrap_or_else(|| PathBuf::from("/"));
-        Self::new_with_activation(initial_directory, None, None)
+        Self::new_with_activation(initial_directory, Language::current(), None, None)
     }
 
     pub(crate) fn new_picker(
         initial_directory: impl Into<PathBuf>,
+        language: Language,
         file_acceptance: impl Fn(&Path) -> bool + 'static,
         file_activation: impl Fn(&Path) -> Result<(), String> + 'static,
     ) -> Self {
         Self::new_with_activation(
             initial_directory.into(),
+            language,
             Some(Rc::new(file_acceptance)),
             Some(Rc::new(file_activation)),
         )
@@ -359,6 +361,7 @@ impl FilesView {
 
     fn new_with_activation(
         initial_directory: PathBuf,
+        language: Language,
         file_acceptance: Option<Rc<dyn Fn(&Path) -> bool>>,
         file_activation: Option<Rc<dyn Fn(&Path) -> Result<(), String>>>,
     ) -> Self {
@@ -371,7 +374,6 @@ impl FilesView {
         let mut icons = FileIcons::new();
         icons.refresh_documents(browser.entries());
         let sidebar_bookmarks = SidebarBookmarks::load();
-        let language = Language::current();
         let sidebar_items = sidebar_items(&home, &sidebar_bookmarks, language);
         let folder_tree = FolderTree::new(browser.root_directory().to_path_buf());
         let operation_action = Rc::new(Cell::new(None));
@@ -2017,7 +2019,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("destination")).unwrap();
         std::fs::write(root.join("note.txt"), b"clipboard copy").unwrap();
-        let view = FilesView::new_with_activation(root.clone(), None, None);
+        let view = FilesView::new_with_activation(root.clone(), Language::English, None, None);
         view.state
             .borrow_mut()
             .browser
@@ -2070,7 +2072,7 @@ mod tests {
         std::fs::create_dir_all(root.join("destination")).unwrap();
         std::fs::write(root.join("note.txt"), b"new").unwrap();
         std::fs::write(root.join("destination/note.txt"), b"old").unwrap();
-        let view = FilesView::new_with_activation(root.join("destination"), None, None);
+        let view = FilesView::new_with_activation(root.join("destination"), Language::English, None, None);
         FilesView::start_operation(
             &mut view.state.borrow_mut(),
             Kind::Copy,
@@ -2139,7 +2141,7 @@ mod tests {
     fn default_sidebar_navigation_handles_missing_and_existing_folders() {
         let root = std::env::temp_dir().join(format!("files-sidebar-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        let view = FilesView::new_with_activation(root.clone(), None, None);
+        let view = FilesView::new_with_activation(root.clone(), Language::English, None, None);
         let mut state = view.state.borrow_mut();
         state.home_directory = root.clone();
         state.sidebar_items = sidebar_items(&root, &SidebarBookmarks::default(), Language::English);
