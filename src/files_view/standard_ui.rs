@@ -1,6 +1,7 @@
 //! Files composes standard controls here; filesystem operations stay in FilesView.
 use super::*;
 use crate::folder_tree::{TreeAction, TreeMove, TreeTypeAhead, move_focus};
+use viewkit::accessibility::{AccessibilityNode, AccessibilityRole};
 use viewkit::prelude::{
     ButtonInteractionState, HStack, ListRow, Scroll, ScrollState, SidebarItem as NavigationItem,
     Surface, TextField, TextFieldInteractionState, TextFieldSize, TextTone, Toolbar, VStack,
@@ -336,7 +337,7 @@ fn sidebar_image(state: &FilesState, icon: SidebarIcon) -> impl View + 'static {
     )
 }
 
-fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
+fn favorite_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
     let mut items = Vec::new();
     for (index, item) in state.sidebar_items.iter().enumerate() {
         let bounds = layout.favorite_rect(index, state.sidebar_scroll);
@@ -361,6 +362,11 @@ fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
             .on_select(state.controls.select(HitTarget::Sidebar(index))),
         ));
     }
+    items
+}
+
+fn folder_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
+    let mut items = Vec::new();
     for (index, row) in state.folder_tree.rows().iter().enumerate() {
         let bounds = tree_row_rect(layout, state, index);
         if bounds.intersection(layout.sidebar).is_none() {
@@ -368,7 +374,7 @@ fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
         }
         let indent = (row.depth as f32 * 16.).min((layout.sidebar_width - 90.).max(0.));
         let title = if row.depth == 0 {
-            tree_root_title(state.browser.root_directory(), &state.home_directory, state.language).into()
+            tree_root_title(&row.path, &state.home_directory, state.language).into()
         } else {
             row.path
                 .file_name()
@@ -384,6 +390,7 @@ fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
         )
         .leading(sidebar_image(state, SidebarIcon::Folder))
         .indent(indent + layout.disclosure_width())
+        .tree_item(row.depth + 1, row.expandable.then_some(row.expanded))
         .selected(state.browser.current_dir() == row.path)
         .on_select(state.controls.select(HitTarget::TreeNavigate(index)));
         let disclosure = row.expandable.then(|| {
@@ -425,6 +432,12 @@ fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
         ));
     }
     items
+}
+
+fn sidebar_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
+    let mut rows = favorite_rows(layout, state);
+    rows.extend(folder_rows(layout, state));
+    rows
 }
 
 struct TreeItem {
@@ -524,7 +537,7 @@ fn handle_tree_navigation(
         }
         (None, ViewEvent::TextInput { text }) => {
             let title = tree_root_title(
-                state.browser.root_directory(), &state.home_directory, state.language,
+                &rows[0].path, &state.home_directory, state.language,
             );
             state.controls.tree_typeahead
                 .find(&rows, index, title, text, Instant::now())
@@ -583,7 +596,17 @@ pub(super) fn paint_sidebar(layout: &Layout, state: &FilesState, context: &mut P
         ),
         context,
     );
-    for row in sidebar_rows(layout, state) {
+    for row in favorite_rows(layout, state) {
+        row.paint(context);
+    }
+    let folders = folder_rows(layout, state);
+    let tree_bounds = folders.iter().map(|row| row.bounds).reduce(Rect::union);
+    if let Some(bounds) = tree_bounds.and_then(|bounds| bounds.intersection(layout.sidebar)) {
+        let mut tree = AccessibilityNode::new(AccessibilityRole::Tree, bounds);
+        tree.label = Some(state.language.text("Folders", "フォルダー").into());
+        context.record_accessibility(tree);
+    }
+    for row in folders {
         row.paint(context);
     }
     context.display_list.push(DrawCommand::PopClip);
@@ -1599,6 +1622,51 @@ mod tests {
         );
         send(&view, key(Key::Enter));
         assert_eq!(view.current_directory(), root.join("child"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn visible_folder_rows_expose_a_named_tree_with_selected_and_expanded_items() {
+        use viewkit::draw_command::DisplayList;
+        use viewkit::typography::TextMeasurer;
+
+        let (root, view) = fixture();
+        let mut state = view.state.borrow_mut();
+        state.language = Language::Japanese;
+        state.home_directory = root.clone();
+        state.folder_tree = FolderTree::new(root.clone());
+        state.folder_tree.toggle(&root).unwrap();
+        state.folder_tree.toggle(&root.join("child")).unwrap();
+
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let layout = Layout::with_theme(
+                Rect::new(0., 0., 920., 640.), WindowEnvironment::default(), &theme,
+            );
+            let mut display = DisplayList::new();
+            let mut text = TextMeasurer::new();
+            let mut nodes = Vec::new();
+            paint_sidebar(&layout, &state, &mut PaintContext::new(
+                &mut display, &theme, &theme.typography, &mut text,
+            ).with_accessibility_nodes(&mut nodes));
+
+            let tree = nodes.iter().position(|node| node.role == AccessibilityRole::Tree).unwrap();
+            assert_eq!(nodes[tree].label.as_deref(), Some("フォルダー"));
+            let items: Vec<_> = nodes[tree + 1..].iter()
+                .filter(|node| node.role == AccessibilityRole::TreeItem).collect();
+            assert_eq!(items.len(), 2);
+            let home = items[0];
+            assert_eq!(home.label.as_deref(), Some("ホーム"));
+            assert!(home.selected && home.focusable);
+            let home_position = home.tree_item.unwrap();
+            assert_eq!((home_position.level, home_position.expanded), (1, Some(true)));
+            let child = items[1];
+            assert_eq!(child.label.as_deref(), Some("child"));
+            assert!(!child.selected);
+            assert_eq!((child.tree_item.unwrap().level, child.tree_item.unwrap().expanded), (2, None));
+            assert!(items.iter().all(|item| item.bounds.intersection(nodes[tree].bounds).is_some()));
+        }
+
+        drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }
 
