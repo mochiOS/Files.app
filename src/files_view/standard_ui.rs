@@ -1382,12 +1382,11 @@ mod tests {
             let mut state = view.state.borrow_mut();
             assert!(FilesView::navigate(&mut state, root.join("child")));
             for target in [HitTarget::Back, HitTarget::Forward] {
-                state.icons.documents.insert(
-                    "sentinel".into(),
-                    ImageData::from_rgba8(1, 1, vec![255; 4]).unwrap(),
-                );
+                state.icons.documents.update(|images| {
+                    images.insert("sentinel".into(), ImageData::from_rgba8(1, 1, vec![255; 4]).unwrap());
+                });
                 assert!(FilesView::apply_target(&mut state, &layout, Some(target)));
-                assert!(!state.icons.documents.contains_key("sentinel"));
+                assert!(!state.icons.documents.with(|images| images.contains_key("sentinel")));
             }
         }
         std::fs::remove_dir_all(root).unwrap();

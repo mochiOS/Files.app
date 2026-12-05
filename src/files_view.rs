@@ -1,7 +1,8 @@
 mod standard_ui;
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -13,13 +14,14 @@ use crate::file_clipboard;
 use crate::folder_tree::FolderTree;
 use crate::operations::{Collision, Kind};
 use crate::sidebar::SidebarBookmarks;
+use appcore::task::{TaskContext, TaskResult, TaskScope, TaskSlot};
 use viewkit::components::{Button, ButtonSize, ButtonStyle, Icon, IconName, Image, Svg, Text};
 use viewkit::draw_command::DrawCommand;
 use viewkit::event::{ContextMenuItem, ContextMenuRequest, EventContext, EventResult, ViewEvent};
 use viewkit::geometry::{Point, Rect, Size};
 use viewkit::platform::{Key, PointerButton};
 use viewkit::prelude::{
-    ImageContentMode, ImageData, InputMode, InteractionMetrics, SvgData, WindowEnvironment,
+    ImageContentMode, ImageData, InputMode, InteractionMetrics, State, SvgData, WindowEnvironment,
 };
 use viewkit::theme::Theme;
 use viewkit::typography::{TextAlignment, TextRole};
@@ -87,7 +89,9 @@ struct FileIcons {
     application: Option<SvgData>,
     folder: Option<SvgData>,
     file: Option<SvgData>,
-    documents: BTreeMap<String, ImageData>,
+    documents: State<BTreeMap<String, ImageData>>,
+    document_tasks: Option<TaskScope>,
+    document_load: TaskSlot,
     thumbnails: crate::thumbnails::Thumbnails,
 }
 
@@ -97,14 +101,42 @@ impl FileIcons {
             application: SvgData::decode(APPLICATION_SVG).ok(),
             folder: SvgData::decode(FOLDER_SVG).ok(),
             file: SvgData::decode(FILE_SVG).ok(),
-            documents: BTreeMap::new(),
+            documents: State::new(BTreeMap::new()),
+            document_tasks: None,
+            document_load: TaskSlot::new(),
             thumbnails: crate::thumbnails::Thumbnails::new(),
         }
     }
 
-    fn refresh_documents(&mut self, entries: Vec<FileEntry>) {
-        self.documents = load_default_document_icons(&entries);
+    fn refresh_documents(&mut self, entries: Vec<&FileEntry>) {
+        self.document_load = TaskSlot::new();
+        self.documents.set(BTreeMap::new());
         self.thumbnails.invalidate();
+
+        let extensions = entries.into_iter()
+            .filter(|entry| !entry.is_directory())
+            .filter_map(|entry| entry.path.extension().and_then(|value| value.to_str()))
+            .map(str::to_ascii_lowercase)
+            .collect::<BTreeSet<_>>();
+        if extensions.is_empty() {
+            return;
+        }
+        if self.document_tasks.is_none() {
+            self.document_tasks = TaskScope::new().ok();
+        }
+        let Some(tasks) = &self.document_tasks else {
+            return;
+        };
+        let documents = self.documents.clone();
+        let _ = self.document_load.spawn(
+            tasks,
+            move |task| load_default_document_icons(extensions, task),
+            move |result| {
+                if let Ok(images) = result {
+                    documents.set(images);
+                }
+            },
+        );
     }
 
     fn document(&self, entry: &FileEntry) -> Option<ImageData> {
@@ -116,7 +148,7 @@ impl FileIcons {
             .extension()
             .and_then(|extension| extension.to_str())?
             .to_ascii_lowercase();
-        self.documents.get(&extension).cloned()
+        self.documents.with(|images| images.get(&extension).cloned())
     }
 
     fn entry(&self, entry: &FileEntry) -> Option<&SvgData> {
@@ -145,20 +177,20 @@ fn uses_application_icon(entry: &FileEntry) -> bool {
     entry.kind == EntryKind::Application || entry.path == Path::new("/applications")
 }
 
-fn load_default_document_icons(entries: &[FileEntry]) -> BTreeMap<String, ImageData> {
+fn load_default_document_icons(
+    extensions: BTreeSet<String>,
+    task: TaskContext,
+) -> TaskResult<BTreeMap<String, ImageData>, Infallible> {
     use appcore::document::{AssociationRoles, DocumentIconFormat, DocumentIconResolver};
+
+    task.check_cancelled()?;
     let Ok(resolver) = DocumentIconResolver::new() else {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     };
-    let extensions = entries
-        .iter()
-        .filter(|entry| !entry.is_directory())
-        .filter_map(|entry| entry.path.extension().and_then(|value| value.to_str()))
-        .map(str::to_ascii_lowercase)
-        .collect::<std::collections::BTreeSet<_>>();
     let mut decoded = BTreeMap::<(String, String), ImageData>::new();
     let mut icons = BTreeMap::new();
     for extension in extensions.into_iter().take(256) {
+        task.check_cancelled()?;
         let probe = PathBuf::from(format!("document.{extension}"));
         let Ok(Some(icon)) = resolver.resolve(
             &extension,
@@ -183,7 +215,7 @@ fn load_default_document_icons(entries: &[FileEntry]) -> BTreeMap<String, ImageD
             icons.insert(extension, image);
         }
     }
-    icons
+    Ok(icons)
 }
 
 fn is_default_sidebar_path(home: &Path, path: &Path) -> bool {
@@ -276,13 +308,7 @@ struct NameEdit {
 }
 
 fn refresh_document_icons(state: &mut FilesState) {
-    let entries = state
-        .browser
-        .entries()
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    state.icons.refresh_documents(entries);
+    state.icons.refresh_documents(state.browser.entries());
 }
 
 #[derive(Clone)]
@@ -337,7 +363,7 @@ impl FilesView {
             .filter(|path| path.is_dir())
             .unwrap_or_else(|| browser.current_dir().to_path_buf());
         let mut icons = FileIcons::new();
-        icons.refresh_documents(browser.entries().into_iter().cloned().collect());
+        icons.refresh_documents(browser.entries());
         let sidebar_bookmarks = SidebarBookmarks::load();
         let sidebar_items = sidebar_items(&home, &sidebar_bookmarks);
         let folder_tree = FolderTree::new(browser.root_directory().to_path_buf());
