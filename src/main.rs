@@ -69,6 +69,7 @@ struct SystemPanelBody {
     name_field: Option<Rc<TextField>>,
     cancel: Rc<Button>,
     accept: Rc<Button>,
+    disabled_open: Option<Rc<Button>>,
     overwrite: Rc<RefCell<Option<Rc<dyn View>>>>,
 }
 
@@ -102,24 +103,28 @@ impl SystemPanelBody {
                 move |path| complete_system_panel(&activated_configuration, 0, path),
             );
             let accept_files = files.clone();
-            let accept = Button::new(if configuration.mode == workspace_protocol::FILE_PANEL_MODE_EDIT {
+            let label = if configuration.mode == workspace_protocol::FILE_PANEL_MODE_EDIT {
                 language.text("Open for Editing", "編集用に開く")
             } else {
                 language.text("Open", "開く")
-            })
+            };
+            let interaction = ButtonInteractionState::new();
+            let open_button = || Button::with_interaction_and_label(interaction.clone(), label)
                 .size(ButtonSize::Small)
-                .style(ButtonStyle::Accent)
-                .on_click(move || {
-                    if !accept_files.activate_selected() {
-                        accept_files.report_error(language.text("Select a file to open", "開くファイルを選択してください。"));
-                    }
-                });
+                .style(ButtonStyle::Accent);
+            let disabled_open = open_button().enabled(false);
+            let accept = open_button().on_click(move || {
+                if accept_files.can_activate_selected() {
+                    accept_files.activate_selected();
+                }
+            });
             Self {
                 language,
                 files,
                 name_field: None,
                 cancel: Rc::new(cancel),
                 accept: Rc::new(accept),
+                disabled_open: Some(Rc::new(disabled_open)),
                 overwrite,
             }
         } else {
@@ -176,9 +181,18 @@ impl SystemPanelBody {
                 name_field: Some(Rc::new(name_field)),
                 cancel: Rc::new(cancel),
                 accept: Rc::new(accept),
+                disabled_open: None,
                 overwrite,
             }
         }
+    }
+
+    fn can_accept(&self) -> bool {
+        self.disabled_open.is_none() || self.files.can_activate_selected()
+    }
+
+    fn accept_button(&self, enabled: bool) -> &Button {
+        self.disabled_open.as_deref().filter(|_| !enabled).unwrap_or(&self.accept)
     }
 
     fn name_label(&self) -> Text {
@@ -416,7 +430,7 @@ impl View for SystemPanelBody {
             field.paint(value, context);
         }
         self.cancel.paint(layout.cancel, context);
-        self.accept.paint(layout.accept, context);
+        self.accept_button(self.can_accept()).paint(layout.accept, context);
         if let Some(prompt) = self.overwrite.borrow().as_ref() {
             prompt.paint(overwrite_bounds(bounds, context.theme), context);
         }
@@ -435,17 +449,19 @@ impl View for SystemPanelBody {
             return EventResult::Consumed;
         }
         let layout = self.panel_layout(bounds, &mut context.measure_context());
-        let mut result = self
-            .cancel
-            .handle_event(layout.cancel, event, context)
-            .merge(self.accept.handle_event(layout.accept, event, context));
+        let was_enabled = self.can_accept();
+        let mut result = self.cancel.handle_event(layout.cancel, event, context)
+            .merge(self.accept_button(was_enabled).handle_event(layout.accept, event, context));
         if let (Some(field), Some((_, value))) = (self.name_field.as_ref(), layout.name) {
             result = result.merge(field.handle_event(value, event, context));
         }
-        if result.is_consumed() {
-            return result;
+        if !result.is_consumed() {
+            result = result.merge(self.files.handle_event(layout.content, event, context));
         }
-        result.merge(self.files.handle_event(layout.content, event, context))
+        if self.can_accept() != was_enabled {
+            context.request_redraw_in(layout.footer);
+        }
+        result
     }
 }
 
@@ -670,6 +686,66 @@ mod save_panel_tests {
     impl Drop for Directory {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn open_actions_reflect_keyboard_selection_and_allowed_file_types() {
+        use viewkit::{accessibility::AccessibilityNode, draw_command::DisplayList, typography::TextMeasurer};
+
+        let directory = Directory::new();
+        fs::create_dir(directory.0.join("folder")).unwrap();
+        fs::write(directory.0.join("a-note.txt"), b"not an image").unwrap();
+        fs::write(directory.0.join("image.png"), b"contents are checked when opened").unwrap();
+        let bounds = Rect::new(0.0, 0.0, 920.0, 640.0);
+        for (mode, language, label) in [
+            (workspace_protocol::FILE_PANEL_MODE_OPEN, Language::English, "Open"),
+            (workspace_protocol::FILE_PANEL_MODE_EDIT, Language::Japanese, "編集用に開く"),
+        ] {
+            for theme in [Theme::LIGHT, Theme::DARK] {
+                let panel = SystemPanelBody::new(SystemPanelConfiguration {
+                    workspace_endpoint: 0,
+                    token: [0; workspace_protocol::FILE_PANEL_TOKEN_LEN],
+                    mode,
+                    title: label.into(),
+                initial_directory: directory.0.to_string_lossy().into_owned(),
+                suggested_name: String::new(),
+                allowed_content_types: vec![ContentType::parse("image/png").unwrap()],
+                }, language);
+                let mut text = TextMeasurer::new();
+                let mut list = DisplayList::new();
+                let mut nodes: Vec<AccessibilityNode> = Vec::new();
+                // No selection, navigable folder, wrong file type, accepted image.
+                for (index, enabled) in [false, true, false, true].into_iter().enumerate() {
+                    if index > 0 {
+                        panel.handle_event(
+                            bounds,
+                            &ViewEvent::ArrowRight,
+                            &mut EventContext::new(&theme, &theme.typography, &mut text),
+                        );
+                    }
+                    list.clear();
+                    nodes.clear();
+                    panel.paint(
+                        bounds,
+                        &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                            .with_viewport_bounds(bounds)
+                            .with_accessibility_nodes(&mut nodes),
+                    );
+                    let control = nodes.iter().find(|node| node.label.as_deref() == Some(label)).unwrap();
+                    assert_eq!(control.enabled, enabled, "{label} selection step {index}");
+                    assert_eq!(panel.can_accept(), enabled);
+                }
+                let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+                panel.handle_event(bounds, &ViewEvent::ArrowLeft, &mut context);
+                panel.handle_event(bounds, &ViewEvent::ArrowLeft, &mut context);
+                panel.handle_event(bounds, &ViewEvent::KeyPressed {
+                    key: Key::Enter,
+                    modifiers: KeyModifiers::default(),
+                }, &mut context);
+                assert_eq!(panel.files.current_directory(), directory.0.join("folder"));
+                assert!(!panel.can_accept());
+            }
         }
     }
 
