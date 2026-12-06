@@ -273,13 +273,7 @@ impl View for Pane<'_> {
     }
 }
 pub(super) fn paint_split(layout: &Layout, state: &FilesState, context: &mut PaintContext<'_>) {
-    let body = Rect::new(
-        layout.sidebar.origin.x,
-        layout.sidebar.origin.y,
-        layout.bounds.size.width,
-        layout.sidebar.size.height,
-    );
-    viewkit::prelude::NavigationSplitView::new(
+    layout.split(
         Pane {
             layout,
             state,
@@ -291,10 +285,7 @@ pub(super) fn paint_split(layout: &Layout, state: &FilesState, context: &mut Pai
             sidebar: false,
         },
     )
-    .shows_divider(false)
-    .fixed_sidebar(layout.sidebar_width)
-    .sidebar_insets(viewkit::edge_insets::EdgeInsets::ZERO)
-    .paint(body, context);
+    .paint(layout.body, context);
 }
 
 #[derive(Clone)]

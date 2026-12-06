@@ -16,13 +16,17 @@ use crate::operations::{Collision, Kind};
 use crate::sidebar::SidebarBookmarks;
 use appcore::localization::Language;
 use appcore::task::{TaskContext, TaskResult, TaskScope, TaskSlot};
-use viewkit::components::{Button, ButtonSize, ButtonStyle, Icon, IconName, Image, Svg, Text};
+use viewkit::components::{
+    Button, ButtonSize, ButtonStyle, Icon, IconName, Image, NavigationSplitView, SidebarResizeState,
+    SidebarWidth, Svg, Text,
+};
 use viewkit::draw_command::DrawCommand;
 use viewkit::event::{ContextMenuItem, ContextMenuRequest, EventContext, EventResult, ViewEvent};
 use viewkit::geometry::{Point, Rect, Size};
 use viewkit::platform::{Key, PointerButton};
 use viewkit::prelude::{
-    ImageContentMode, ImageData, InputMode, InteractionMetrics, State, SvgData, WindowEnvironment,
+    EmptyView, ImageContentMode, ImageData, InputMode, InteractionMetrics, State, SvgData,
+    WindowEnvironment,
 };
 use viewkit::theme::Theme;
 use viewkit::typography::{TextAlignment, TextRole};
@@ -316,6 +320,7 @@ fn refresh_document_icons(state: &mut FilesState) {
 #[derive(Clone)]
 pub(crate) struct FilesView {
     state: Rc<RefCell<FilesState>>,
+    sidebar_resize: (SidebarResizeState, &'static str),
     quick_look: Rc<RefCell<crate::quick_look::QuickLook>>,
     operation_action: Rc<Cell<Option<OperationAction>>>,
     operation_buttons: Rc<Vec<Button>>,
@@ -395,6 +400,7 @@ impl FilesView {
         })
         .collect();
         Self {
+            sidebar_resize: (SidebarResizeState::default(), language.text("Sidebar", "サイドバー")),
             quick_look: Rc::new(RefCell::new(crate::quick_look::QuickLook::new())),
             operation_action,
             operation_buttons: Rc::new(operation_buttons),
@@ -795,8 +801,11 @@ impl FilesView {
         }
     }
 
-    fn operation_frame(bounds: Rect) -> Rect {
-        let content = Layout::new(bounds).content;
+    fn layout(&self, bounds: Rect, environment: WindowEnvironment, theme: &Theme) -> Layout {
+        Layout::with_sidebar(bounds, environment, theme, self.sidebar_resize.clone())
+    }
+
+    fn operation_frame(bounds: Rect, content: Rect) -> Rect {
         let compact = content.size.width < 400.;
         let width = if compact {
             (bounds.size.width - 32.).max(0.)
@@ -914,7 +923,7 @@ impl View for FilesView {
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         self.advance_operation();
-        let layout = Layout::with_theme(bounds, context.environment(), context.theme);
+        let layout = self.layout(bounds, context.environment(), context.theme);
         {
             let mut state = self.state.borrow_mut();
             state.scroll = state.scroll.clamp(0.0, maximum_scroll(&layout, &state));
@@ -954,7 +963,7 @@ impl View for FilesView {
             );
         }
         if let Some(operation) = &state.operation {
-            let frame = Self::operation_frame(bounds);
+            let frame = Self::operation_frame(bounds, layout.content);
             viewkit::prelude::Surface::pane().paint(frame, context);
             let message = if let Some(target) = operation.conflict() {
                 format!(
@@ -1052,7 +1061,7 @@ impl View for FilesView {
                     state.last_click = None;
                     context.clear_keyboard_focus();
                     standard_ui::focus_selected(
-                        &Layout::with_environment(bounds, context.environment()),
+                        &self.layout(bounds, context.environment(), context.theme()),
                         &mut state,
                         context,
                     );
@@ -1094,9 +1103,9 @@ impl View for FilesView {
                 }
             }
         }
-        let layout = Layout::with_environment(bounds, context.environment());
+        let layout = self.layout(bounds, context.environment(), context.theme());
         if self.state.borrow().operation.is_some() {
-            let frame = Self::operation_frame(bounds);
+            let frame = Self::operation_frame(bounds, layout.content);
             let (cancellable, conflict) = {
                 let state = self.state.borrow();
                 let operation = state.operation.as_ref().unwrap();
@@ -1171,6 +1180,10 @@ impl View for FilesView {
                     return EventResult::Consumed;
                 }
             }
+        }
+        let divider = layout.split(EmptyView, EmptyView);
+        if divider.handle_event(layout.body, event, context).is_consumed() {
+            return EventResult::Consumed;
         }
         if standard_ui::handle(self, &layout, event, context) {
             return EventResult::Consumed;
@@ -1737,6 +1750,9 @@ struct Layout {
     favorite_pitch: f32,
     tree_pitch: f32,
     bounds: Rect,
+    body: Rect,
+    sidebar_policy: SidebarWidth,
+    sidebar_resize: (SidebarResizeState, &'static str),
     toolbar: Rect,
     sidebar: Rect,
     content: Rect,
@@ -1745,13 +1761,25 @@ struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
     fn new(bounds: Rect) -> Self {
         Self::with_environment(bounds, WindowEnvironment::default())
     }
+    #[cfg(test)]
     fn with_environment(bounds: Rect, environment: WindowEnvironment) -> Self {
         Self::with_theme(bounds, environment, &Theme::current())
     }
+    #[cfg(test)]
     fn with_theme(bounds: Rect, environment: WindowEnvironment, theme: &Theme) -> Self {
+        Self::with_sidebar(bounds, environment, theme, (SidebarResizeState::default(), "Sidebar"))
+    }
+
+    fn with_sidebar(
+        bounds: Rect,
+        environment: WindowEnvironment,
+        theme: &Theme,
+        sidebar_resize: (SidebarResizeState, &'static str),
+    ) -> Self {
         let bounds = environment.content_bounds(bounds);
         let metrics = InteractionMetrics::new(theme, environment.input_mode);
         let touch = environment.input_mode == InputMode::Touch;
@@ -1771,20 +1799,19 @@ impl Layout {
             bounds.size.width,
             (bounds.size.height - toolbar_height).max(0.),
         );
-        let (sidebar, _, content) = viewkit::prelude::NavigationSplitView::new(
-            viewkit::prelude::HStack::new(),
-            viewkit::prelude::HStack::new(),
-        )
-        .shows_divider(false)
-        .fixed_sidebar(if touch {
-            theme
-                .layout
-                .navigation_sidebar_width
-                .min(bounds.size.width * 0.32)
+        let preferred = if touch {
+            theme.layout.navigation_sidebar_width.min(body.size.width * 0.32)
         } else {
             theme.layout.navigation_sidebar_width
-        })
-        .content_regions(body, theme);
+        };
+        let sidebar_policy = SidebarWidth::Flexible {
+            minimum: 160.0_f32.min(body.size.width * 0.32),
+            ideal: Some(preferred),
+            maximum: preferred.max(360.0),
+        };
+        let (sidebar, _, content) =
+            files_split(EmptyView, EmptyView, sidebar_policy, &sidebar_resize)
+                .content_regions(body, theme);
         let sidebar_width = sidebar.size.width;
         Self {
             input: environment.input_mode,
@@ -1794,6 +1821,9 @@ impl Layout {
             favorite_pitch: metrics.sidebar_row_height,
             tree_pitch: if touch { metrics.row_height } else { 32.0 },
             bounds,
+            body,
+            sidebar_policy,
+            sidebar_resize,
             toolbar: Rect::new(
                 bounds.origin.x,
                 bounds.origin.y,
@@ -1816,6 +1846,14 @@ impl Layout {
             sidebar_width,
         }
     }
+    fn split<Sidebar, Detail>(
+        &self,
+        sidebar: Sidebar,
+        detail: Detail,
+    ) -> NavigationSplitView<Sidebar, Detail> {
+        files_split(sidebar, detail, self.sidebar_policy, &self.sidebar_resize)
+    }
+
     fn favorite_rect(&self, index: usize, scroll: f32) -> Rect {
         Rect::new(
             self.sidebar.origin.x + 8.0,
@@ -1835,6 +1873,18 @@ impl Layout {
             20.0
         }
     }
+}
+
+fn files_split<Sidebar, Detail>(
+    sidebar: Sidebar,
+    detail: Detail,
+    policy: SidebarWidth,
+    resize: &(SidebarResizeState, &'static str),
+) -> NavigationSplitView<Sidebar, Detail> {
+    NavigationSplitView::new(sidebar, detail)
+        .sidebar_width(policy)
+        .sidebar_insets(viewkit::edge_insets::EdgeInsets::ZERO)
+        .resizable_sidebar(resize.0.clone(), resize.1)
 }
 
 fn paint_toolbar(layout: &Layout, state: &FilesState, context: &mut PaintContext<'_>) {
@@ -2067,6 +2117,68 @@ mod tests {
     }
 
     #[test]
+    fn the_files_sidebar_exposes_resize_focus_and_retains_its_width_across_reflow() {
+        use viewkit::accessibility::AccessibilityRole;
+        use viewkit::draw_command::DisplayList;
+        use viewkit::typography::TextMeasurer;
+        let fixture = std::env::temp_dir().join(format!("files-sidebar-resize-{}", std::process::id()));
+        std::fs::create_dir(&fixture).unwrap();
+        for (theme, language, label) in [
+            (Theme::MATERIAL_LIGHT, Language::Japanese, "サイドバー"),
+            (Theme::MATERIAL_DARK, Language::English, "Sidebar"),
+        ] {
+            let view = FilesView::new_with_activation(fixture.clone(), language, None, None);
+            let bounds = Rect::new(0., 0., 920., 640.);
+            let environment = WindowEnvironment::default();
+            let initial = view.layout(bounds, environment, &theme);
+            let mut measure = TextMeasurer::new();
+            let mut draw = DisplayList::new();
+            let mut nodes = Vec::new();
+            view.paint(
+                bounds,
+                &mut PaintContext::new(&mut draw, &theme, &theme.typography, &mut measure)
+                    .with_accessibility_nodes(&mut nodes),
+            );
+            let handle = nodes.iter().find(|node| node.role == AccessibilityRole::Separator
+                && node.label.as_deref() == Some(label)).unwrap();
+            assert!(handle.focusable);
+            assert_eq!(handle.numeric_value, Some(initial.sidebar_width));
+            let mut events = EventContext::new(&theme, &theme.typography, &mut measure);
+            view.handle_event(
+                bounds,
+                &ViewEvent::KeyboardFocusRequested { bounds: Some(handle.bounds) },
+                &mut events,
+            );
+            assert!(view.handle_event(
+                bounds,
+                &ViewEvent::KeyPressed { key: Key::ArrowRight, modifiers: Default::default() },
+                &mut events,
+            ).is_consumed());
+            let keyboard = view.layout(bounds, environment, &theme);
+            assert!(keyboard.sidebar_width > initial.sidebar_width);
+            let origin = Point::new(keyboard.sidebar_width + 0.5, keyboard.body.origin.y + 165.);
+            for event in [
+                ViewEvent::PointerPressed { position: origin, button: PointerButton::Primary },
+                ViewEvent::PointerMoved { position: Point::new(origin.x + 46., origin.y) },
+                ViewEvent::PointerReleased {
+                    position: Point::new(origin.x + 46., origin.y),
+                    button: PointerButton::Primary,
+                },
+            ] {
+                assert!(view.handle_event(bounds, &event, &mut events).is_consumed());
+            }
+            let pointer = view.layout(bounds, environment, &theme);
+            assert!(pointer.sidebar_width >= keyboard.sidebar_width + 40.);
+            assert!(pointer.content.origin.x > keyboard.content.origin.x);
+            let narrower = view.layout(Rect::new(0., 0., 515., 640.), environment, &theme);
+            assert!(narrower.sidebar_width < pointer.sidebar_width);
+            assert!(narrower.content.size.width >= 320.);
+            assert_eq!(view.clone().layout(bounds, environment, &theme).sidebar_width, pointer.sidebar_width);
+        }
+        std::fs::remove_dir(fixture).unwrap();
+    }
+
+    #[test]
     fn conflict_keep_both_button_resumes_a_paused_job() {
         let root = std::env::temp_dir().join(format!("files-ui-conflict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -2087,7 +2199,8 @@ mod tests {
             bounds,
             &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer),
         );
-        let frame = FilesView::operation_button(FilesView::operation_frame(bounds), 2);
+        let content = view.layout(bounds, WindowEnvironment::default(), &theme).content;
+        let frame = FilesView::operation_button(FilesView::operation_frame(bounds, content), 2);
         let position = Point::new(frame.origin.x + 20.0, frame.origin.y + 12.0);
         let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
         view.handle_event(
