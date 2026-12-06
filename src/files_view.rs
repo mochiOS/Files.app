@@ -37,7 +37,8 @@ const FILE_SVG: &[u8] = include_bytes!("../resources/icons/file.svg");
 const APPLICATION_SVG: &[u8] = include_bytes!("../resources/icons/application.svg");
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-const GRID_HEADER_HEIGHT: f32 = 60.0;
+const GRID_TITLE_TOP: f32 = 16.0;
+const GRID_TITLE_BOTTOM: f32 = 12.0;
 const GRID_SIDE_INSET: f32 = 24.0;
 const CONTEXT_COMMAND_OPEN: u32 = 1;
 const CONTEXT_COMMAND_RELOAD: u32 = 2;
@@ -1754,6 +1755,8 @@ struct Layout {
     toolbar_field_width: f32,
     favorite_pitch: f32,
     heading_height: f32,
+    list_header_height: f32,
+    grid_title_height: f32,
     tree_pitch: f32,
     bounds: Rect,
     body: Rect,
@@ -1792,6 +1795,10 @@ impl Layout {
         let bounds = environment.content_bounds(bounds);
         let caption = theme.typography.style(TextRole::Caption);
         let heading_height = 18.0_f32.max((caption.line_height.max(caption.size) * font_scale).ceil());
+        let title = theme.typography.style(TextRole::TitleSmall);
+        let grid_title_height = 32.0_f32.max((title.line_height.max(title.size) * font_scale).ceil());
+        let list_header_height = theme.layout.compact_control_height
+            .max(heading_height + theme.spacing.small);
         let metrics = InteractionMetrics::new(theme, environment.input_mode);
         let touch = environment.input_mode == InputMode::Touch;
         let stacked_toolbar = touch
@@ -1832,6 +1839,8 @@ impl Layout {
             toolbar_field_width: theme.layout.form_control_width,
             favorite_pitch: metrics.sidebar_row_height,
             heading_height,
+            list_header_height,
+            grid_title_height,
             tree_pitch: if touch { metrics.row_height } else { 32.0 },
             bounds,
             body,
@@ -1865,6 +1874,13 @@ impl Layout {
         detail: Detail,
     ) -> NavigationSplitView<Sidebar, Detail> {
         files_split(sidebar, detail, self.sidebar_policy, &self.sidebar_resize)
+    }
+
+    fn header_height(&self, mode: ViewMode) -> f32 {
+        match mode {
+            ViewMode::List => self.list_header_height,
+            ViewMode::Grid => GRID_TITLE_TOP + self.grid_title_height + GRID_TITLE_BOTTOM,
+        }
     }
 
     fn favorite_heading(&self, scroll: f32) -> Rect {
@@ -2018,11 +2034,16 @@ fn hit_test(layout: &Layout, point: Point, state: &FilesState) -> Option<HitTarg
     }
     if layout.content.contains(point) {
         let count = state.browser.entries().len();
-        let index = match state.browser.view_mode() {
+        let mode = state.browser.view_mode();
+        let header_height = layout.header_height(mode);
+        if point.y < layout.content.origin.y + header_height {
+            return Some(HitTarget::Content);
+        }
+        let index = match mode {
             ViewMode::List => {
                 let relative = point.y
                     - layout.content.origin.y
-                    - Theme::current().layout.compact_control_height
+                    - header_height
                     + state.scroll;
                 (relative >= 0.0)
                     .then_some((relative / layout.metrics.row_height) as usize)
@@ -2032,8 +2053,8 @@ fn hit_test(layout: &Layout, point: Point, state: &FilesState) -> Option<HitTarg
                 let left = layout.content.origin.x + GRID_SIDE_INSET;
                 let x = point.x - left;
                 let y =
-                    point.y - layout.content.origin.y - GRID_HEADER_HEIGHT - 12.0 + state.scroll;
-                if point.y >= layout.content.origin.y + GRID_HEADER_HEIGHT
+                    point.y - layout.content.origin.y - header_height - 12.0 + state.scroll;
+                if y >= 0.0
                     && x >= 0.0
                     && y >= 0.0
                     && (x / layout.metrics.grid_cell.width) < columns as f32
@@ -2061,12 +2082,11 @@ fn maximum_scroll(layout: &Layout, state: &FilesState) -> f32 {
     let count = state.browser.entries().len();
     let content_height = match state.browser.view_mode() {
         ViewMode::List => {
-            Theme::current().layout.compact_control_height
-                + count as f32 * layout.metrics.row_height
+            layout.header_height(ViewMode::List) + count as f32 * layout.metrics.row_height
         }
         ViewMode::Grid => {
             let columns = grid_column_count(&layout);
-            GRID_HEADER_HEIGHT
+            layout.header_height(ViewMode::Grid)
                 + 20.0
                 + count.div_ceil(columns) as f32 * layout.metrics.grid_cell.height
         }

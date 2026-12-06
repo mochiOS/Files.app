@@ -605,12 +605,11 @@ pub(super) fn paint_sidebar(layout: &Layout, state: &FilesState, context: &mut P
 }
 
 fn entry_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
-    let theme = Theme::current();
     match state.browser.view_mode() {
         ViewMode::List => Rect::new(
             layout.content.origin.x,
             layout.content.origin.y
-                + theme.layout.compact_control_height
+                + layout.header_height(ViewMode::List)
                 + index as f32 * layout.metrics.row_height
                 - state.scroll,
             layout.content.size.width,
@@ -623,7 +622,7 @@ fn entry_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
                     + GRID_SIDE_INSET
                     + (index % columns) as f32 * layout.metrics.grid_cell.width,
                 layout.content.origin.y
-                    + GRID_HEADER_HEIGHT
+                    + layout.header_height(ViewMode::Grid)
                     + 12.
                     + (index / columns) as f32 * layout.metrics.grid_cell.height
                     - state.scroll,
@@ -651,14 +650,6 @@ fn name_rect(bounds: Rect, mode: ViewMode) -> Rect {
         )
     }
 }
-fn header_height(mode: ViewMode, theme: &Theme) -> f32 {
-    if mode == ViewMode::List {
-        theme.layout.compact_control_height
-    } else {
-        GRID_HEADER_HEIGHT
-    }
-}
-
 struct EntryContent {
     entry: FileEntry,
     image: FileImage,
@@ -736,7 +727,7 @@ impl View for EntryContent {
 // Match row virtualization: scrolling requests newly visible files, never the
 // whole directory. The worker/cache bounds therefore apply at any directory size.
 pub(super) fn thumbnail_paths(layout: &Layout, state: &FilesState) -> Vec<PathBuf> {
-    let top = layout.content.origin.y + header_height(state.browser.view_mode(), &Theme::current());
+    let top = layout.content.origin.y + layout.header_height(state.browser.view_mode());
     state
         .browser
         .entries()
@@ -755,7 +746,7 @@ pub(super) fn thumbnail_paths(layout: &Layout, state: &FilesState) -> Vec<PathBu
 
 fn content_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
     let entries = state.browser.entries();
-    let top = layout.content.origin.y + header_height(state.browser.view_mode(), &Theme::current());
+    let top = layout.content.origin.y + layout.header_height(state.browser.view_mode());
     entries
         .iter()
         .enumerate()
@@ -822,7 +813,7 @@ pub(super) fn focus_selected(
         return;
     };
     let row = entry_rect(layout, state, index);
-    let top = layout.content.origin.y + header_height(state.browser.view_mode(), context.theme());
+    let top = layout.content.origin.y + layout.header_height(state.browser.view_mode());
     let bottom = layout.content.origin.y + layout.content.size.height;
     if row.origin.y < top {
         state.scroll -= top - row.origin.y;
@@ -845,7 +836,7 @@ pub(super) fn focus_selected(
 }
 
 pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut PaintContext<'_>) {
-    let height = header_height(state.browser.view_mode(), context.theme);
+    let height = layout.header_height(state.browser.view_mode());
     if state.browser.view_mode() == ViewMode::List {
         let header = Rect::new(
             layout.content.origin.x,
@@ -854,6 +845,7 @@ pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut P
             height,
         );
         Surface::sidebar().paint(header, context);
+        context.display_list.push(DrawCommand::PushClip { rect: header });
         for (index, (english, japanese)) in [
             ("Name", "名前"), ("Date Modified", "変更日"), ("Size", "サイズ"), ("Kind", "種類"),
         ].into_iter().enumerate() {
@@ -863,6 +855,7 @@ pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut P
                 .single_line(true)
                 .paint(list_columns(header)[index], context);
         }
+        context.display_list.push(DrawCommand::PopClip);
     } else {
         let title = state
             .browser
@@ -880,12 +873,13 @@ pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut P
             },
             TextRole::TitleSmall,
         )
+        .single_line(true)
         .paint(
             Rect::new(
                 layout.content.origin.x + GRID_SIDE_INSET,
-                layout.content.origin.y + 16.,
-                layout.content.size.width - GRID_SIDE_INSET * 2.,
-                32.,
+                layout.content.origin.y + GRID_TITLE_TOP,
+                (layout.content.size.width - GRID_SIDE_INSET * 2.).max(0.0),
+                layout.grid_title_height,
             ),
             context,
         );
@@ -906,19 +900,28 @@ pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut P
         field.paint(context);
     }
     if state.browser.entries().is_empty() {
-        Text::body(if state.browser.search().is_empty() {
+        let message = Text::body(if state.browser.search().is_empty() {
             state.language.text("This folder is empty", "このフォルダーは空です")
         } else {
             state.language.text("No matching files", "一致するファイルがありません")
         })
         .tone(TextTone::Secondary)
-        .alignment(TextAlignment::Center)
-        .paint(
+        .alignment(TextAlignment::Center);
+        let top_inset = context.theme.spacing.extra_large.min(viewport.size.height / 4.0);
+        let measured = message.measure(
+            Constraints::loose(Size::new(viewport.size.width, viewport.size.height - top_inset)),
+            &mut MeasureContext {
+                theme: context.theme,
+                typography: context.typography,
+                text_measurer: context.text_measurer,
+            },
+        );
+        message.paint(
             Rect::new(
                 viewport.origin.x,
-                viewport.origin.y + 24.,
+                viewport.origin.y + top_inset,
                 viewport.size.width,
-                28.,
+                measured.height,
             ),
             context,
         );
@@ -979,7 +982,7 @@ pub(super) fn handle(
         ) {
             if let Some(field) = rename_field(layout, &state) {
                 let top = layout.content.origin.y
-                    + header_height(state.browser.view_mode(), context.theme());
+                    + layout.header_height(state.browser.view_mode());
                 let outside = event
                     .position()
                     .is_some_and(|point| !layout.content.contains(point) || point.y < top);
@@ -1039,7 +1042,7 @@ pub(super) fn handle(
                 == EventResult::Consumed;
         }
         if !consumed || broadcast {
-            let header = header_height(state.browser.view_mode(), context.theme());
+            let header = layout.header_height(state.browser.view_mode());
             let body = Rect::new(
                 layout.content.origin.x,
                 layout.content.origin.y + header,
@@ -1467,6 +1470,71 @@ mod tests {
                 assert!(!state.icons.documents.with(|images| images.contains_key("sentinel")));
             }
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scaled_browser_messages_and_headings_keep_their_full_line() {
+        use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
+
+        let (root, view) = fixture();
+        let mut state = view.state.borrow_mut();
+        state.home_directory = root.clone();
+        assert!(FilesView::navigate(&mut state, root.join("child")));
+        for (mut theme, language, empty, column) in [
+            (Theme::MATERIAL_LIGHT, Language::English, "This folder is empty", "Name"),
+            (Theme::MATERIAL_DARK, Language::Japanese, "このフォルダーは空です", "名前"),
+        ] {
+            state.language = language;
+            theme.typography.body.size = 26.0;
+            theme.typography.body.line_height = 40.0;
+            theme.typography.title_small.size = 26.0;
+            theme.typography.title_small.line_height = 40.0;
+            theme.typography.caption.size = 22.0;
+            theme.typography.caption.line_height = 34.0;
+            for width in [430.0, 920.0] {
+                let layout = Layout::with_theme(
+                    Rect::new(0.0, 0.0, width, 640.0),
+                    WindowEnvironment::default(),
+                    &theme,
+                );
+                let mut text = TextMeasurer::new();
+                for (mode, heading) in [(ViewMode::List, column), (ViewMode::Grid, "child")] {
+                    state.browser.set_view_mode(mode);
+                    let mut list = DisplayList::new();
+                    paint_content(
+                        &layout,
+                        &state,
+                        &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+                    );
+                    let drawn = |label| list.commands().iter().find_map(|command| match command {
+                        DrawCommand::DrawText { command } if command.text == label => Some(command),
+                        _ => None,
+                    }).unwrap();
+                    let empty_text = drawn(empty);
+                    assert!(
+                        empty_text.bounds.size.height >= empty_text.line_height,
+                        "the scaled empty-folder message is clipped"
+                    );
+                    let expected = Text::body(empty).measure(
+                        Constraints::loose(Size::new(empty_text.bounds.size.width, f32::INFINITY)),
+                        &mut MeasureContext { theme: &theme, typography: &theme.typography, text_measurer: &mut text },
+                    );
+                    assert!(empty_text.bounds.size.height >= expected.height);
+                    assert!(empty_text.bounds.origin.y + empty_text.bounds.size.height
+                        <= layout.content.origin.y + layout.content.size.height);
+
+                    let header_text = drawn(heading);
+                    assert!(header_text.bounds.size.height >= header_text.line_height);
+                    let first = entry_rect(&layout, &state, 0);
+assert!(first.origin.y >= layout.content.origin.y + header_text.line_height);
+                    if mode == ViewMode::Grid {
+                        assert!(header_text.bounds.origin.y + header_text.bounds.size.height <= first.origin.y);
+                    }
+                }
+            }
+        }
+        drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }
 
