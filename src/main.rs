@@ -444,8 +444,14 @@ impl View for SystemPanelBody {
     ) -> EventResult {
         let prompt = self.overwrite.borrow().clone();
         if let Some(prompt) = prompt {
-            prompt.handle_event(overwrite_bounds(bounds, context.theme()), event, context);
-            context.request_redraw_in(bounds);
+            let result = prompt.handle_event(overwrite_bounds(bounds, context.theme()), event, context);
+            if self.overwrite.borrow().is_none() {
+                context.request_redraw();
+            }
+            // Tab is routed to the foremost focus scope by EventDispatcher.
+            if matches!(event, ViewEvent::KeyPressed { key: Key::Tab, .. }) {
+                return result;
+            }
             return EventResult::Consumed;
         }
         let layout = self.panel_layout(bounds, &mut context.measure_context());
@@ -458,7 +464,9 @@ impl View for SystemPanelBody {
         if !result.is_consumed() {
             result = result.merge(self.files.handle_event(layout.content, event, context));
         }
-        if self.can_accept() != was_enabled {
+        if self.overwrite.borrow().is_some() {
+            context.request_redraw();
+        } else if self.can_accept() != was_enabled {
             context.request_redraw_in(layout.footer);
         }
         result
@@ -881,6 +889,96 @@ mod save_panel_tests {
             fs::read(directory.0.join("existing.txt")).unwrap(),
             b"original"
         );
+    }
+
+    #[test]
+    fn save_confirmation_traps_keyboard_focus_and_returns_it_to_save() {
+        use viewkit::{
+            accessibility::AccessibilityNode,
+            draw_command::DisplayList,
+            event::EventDispatcher,
+            platform::{ButtonState, PlatformEvent},
+            typography::TextMeasurer,
+        };
+
+        let directory = Directory::new();
+        let file = directory.0.join("existing.txt");
+        fs::write(&file, b"original").unwrap();
+        for (language, cancel, save, replace) in [
+            (Language::English, "Cancel", "Save", "Replace"),
+            (Language::Japanese, "キャンセル", "保存", "置き換える"),
+        ] {
+            for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                let panel = SystemPanelBody::new(SystemPanelConfiguration {
+                    workspace_endpoint: 0,
+                    token: [0; workspace_protocol::FILE_PANEL_TOKEN_LEN],
+                    mode: workspace_protocol::FILE_PANEL_MODE_SAVE,
+                    title: save.into(),
+                    initial_directory: directory.0.to_string_lossy().into_owned(),
+                    suggested_name: "existing.txt".into(),
+                    allowed_content_types: vec![],
+                }, language);
+                let bounds = Rect::new(0.0, 0.0, 920.0, 640.0);
+                let paint = || {
+                    let mut nodes = Vec::new();
+                    let mut display = DisplayList::new();
+                    let mut text = TextMeasurer::new();
+                    panel.paint(
+                        bounds,
+                        &mut PaintContext::new(&mut display, &theme, &theme.typography, &mut text)
+                            .with_viewport_bounds(bounds)
+                            .with_accessibility_nodes(&mut nodes),
+                    );
+                    nodes
+                };
+                let focused_in_scope = |nodes: Vec<AccessibilityNode>| {
+                    let start = nodes.iter().rposition(|node| node.focus_scope).map_or(0, |i| i + 1);
+                    nodes[start..].iter().find(|node| node.focused && node.focusable)
+                        .and_then(|node| node.label.clone())
+                };
+                let mut dispatcher = EventDispatcher::new();
+                let mut text = TextMeasurer::new();
+                let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+                let mut send = |dispatcher: &mut EventDispatcher, event| {
+                    dispatcher.dispatch(&panel, bounds, &event, &mut context);
+                };
+                let nodes = paint();
+                let save_bounds = nodes.iter().find(|node| node.label.as_deref() == Some(save))
+                    .expect("save button").bounds;
+                send(&mut dispatcher, PlatformEvent::Focused(true));
+                dispatcher.set_accessibility_nodes(&nodes);
+                send(&mut dispatcher, PlatformEvent::PointerMoved {
+                    x: save_bounds.origin.x + save_bounds.size.width * 0.5,
+                    y: save_bounds.origin.y + save_bounds.size.height * 0.5,
+                });
+                for state in [ButtonState::Pressed, ButtonState::Released] {
+                    send(&mut dispatcher, PlatformEvent::PointerButton { button: PointerButton::Primary, state });
+                }
+                assert!(panel.overwrite.borrow().is_some());
+                let nodes = paint();
+                assert!(nodes.iter().any(|node| node.focus_scope));
+                dispatcher.set_accessibility_nodes(&nodes);
+                for (modifiers, expected) in [
+                    (KeyModifiers::default(), replace),
+                    (KeyModifiers::default(), cancel),
+                    (KeyModifiers::from_bits(KeyModifiers::SHIFT), replace),
+                ] {
+                    send(&mut dispatcher, PlatformEvent::KeyPressed { key: Key::Tab, modifiers });
+                    assert_eq!(
+                        focused_in_scope(paint()).as_deref(), Some(expected),
+                        "Tab must reach the correct overwrite action",
+                    );
+                }
+                send(&mut dispatcher, PlatformEvent::KeyPressed {
+                    key: Key::Escape, modifiers: KeyModifiers::default(),
+                });
+                assert!(panel.overwrite.borrow().is_none());
+                dispatcher.set_accessibility_nodes(&paint());
+                send(&mut dispatcher, PlatformEvent::PointerMoved { x: 24.0, y: 24.0 });
+                assert_eq!(focused_in_scope(paint()).as_deref(), Some(save));
+                assert_eq!(fs::read(&file).unwrap(), b"original");
+            }
+        }
     }
 
     #[cfg(unix)]
