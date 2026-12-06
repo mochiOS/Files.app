@@ -801,8 +801,10 @@ impl FilesView {
         }
     }
 
-    fn layout(&self, bounds: Rect, environment: WindowEnvironment, theme: &Theme) -> Layout {
-        Layout::with_sidebar(bounds, environment, theme, self.sidebar_resize.clone())
+    fn layout(
+        &self, bounds: Rect, environment: WindowEnvironment, theme: &Theme, font_scale: f32,
+    ) -> Layout {
+        Layout::with_sidebar(bounds, environment, theme, self.sidebar_resize.clone(), font_scale)
     }
 
     fn operation_frame(bounds: Rect, content: Rect) -> Rect {
@@ -923,7 +925,9 @@ impl View for FilesView {
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         self.advance_operation();
-        let layout = self.layout(bounds, context.environment(), context.theme);
+        let layout = self.layout(
+            bounds, context.environment(), context.theme, context.text_measurer.font_scale(),
+        );
         {
             let mut state = self.state.borrow_mut();
             state.scroll = state.scroll.clamp(0.0, maximum_scroll(&layout, &state));
@@ -952,12 +956,12 @@ impl View for FilesView {
                 status.push_str(" · ");
                 status.push_str(summary);
             }
-            Text::caption(status).single_line(true).paint(
+            Text::caption(status).single_line(true).center_visible_ink(true).paint(
                 Rect::new(
-                    layout.content.origin.x + 16.,
-                    bounds.origin.y + bounds.size.height - 24.,
-                    (layout.content.size.width - 32.).max(0.),
-                    24.,
+                    layout.status.origin.x + 16.,
+                    layout.status.origin.y,
+                    (layout.status.size.width - 32.).max(0.),
+                    layout.status.size.height,
                 ),
                 context,
             );
@@ -1043,6 +1047,7 @@ impl View for FilesView {
             let mut state = self.state.borrow_mut();
             state.activation_modifiers = state.modifiers;
         }
+        let font_scale = context.measure_context().text_measurer.font_scale();
         if self.quick_look.borrow().is_open() {
             let outcome = self.quick_look.borrow_mut().handle(bounds, event, context);
             match outcome {
@@ -1061,7 +1066,7 @@ impl View for FilesView {
                     state.last_click = None;
                     context.clear_keyboard_focus();
                     standard_ui::focus_selected(
-                        &self.layout(bounds, context.environment(), context.theme()),
+                        &self.layout(bounds, context.environment(), context.theme(), font_scale),
                         &mut state,
                         context,
                     );
@@ -1103,7 +1108,7 @@ impl View for FilesView {
                 }
             }
         }
-        let layout = self.layout(bounds, context.environment(), context.theme());
+        let layout = self.layout(bounds, context.environment(), context.theme(), font_scale);
         if self.state.borrow().operation.is_some() {
             let frame = Self::operation_frame(bounds, layout.content);
             let (cancellable, conflict) = {
@@ -1748,6 +1753,7 @@ struct Layout {
     stacked_toolbar: bool,
     toolbar_field_width: f32,
     favorite_pitch: f32,
+    heading_height: f32,
     tree_pitch: f32,
     bounds: Rect,
     body: Rect,
@@ -1771,7 +1777,9 @@ impl Layout {
     }
     #[cfg(test)]
     fn with_theme(bounds: Rect, environment: WindowEnvironment, theme: &Theme) -> Self {
-        Self::with_sidebar(bounds, environment, theme, (SidebarResizeState::default(), "Sidebar"))
+        Self::with_sidebar(
+            bounds, environment, theme, (SidebarResizeState::default(), "Sidebar"), 1.0,
+        )
     }
 
     fn with_sidebar(
@@ -1779,8 +1787,11 @@ impl Layout {
         environment: WindowEnvironment,
         theme: &Theme,
         sidebar_resize: (SidebarResizeState, &'static str),
+        font_scale: f32,
     ) -> Self {
         let bounds = environment.content_bounds(bounds);
+        let caption = theme.typography.style(TextRole::Caption);
+        let heading_height = 18.0_f32.max((caption.line_height.max(caption.size) * font_scale).ceil());
         let metrics = InteractionMetrics::new(theme, environment.input_mode);
         let touch = environment.input_mode == InputMode::Touch;
         let stacked_toolbar = touch
@@ -1813,12 +1824,14 @@ impl Layout {
             files_split(EmptyView, EmptyView, sidebar_policy, &sidebar_resize)
                 .content_regions(body, theme);
         let sidebar_width = sidebar.size.width;
+        let status_height = (heading_height + 6.0).min(content.size.height);
         Self {
             input: environment.input_mode,
             metrics,
             stacked_toolbar,
             toolbar_field_width: theme.layout.form_control_width,
             favorite_pitch: metrics.sidebar_row_height,
+            heading_height,
             tree_pitch: if touch { metrics.row_height } else { 32.0 },
             bounds,
             body,
@@ -1835,13 +1848,13 @@ impl Layout {
                 content.origin.x,
                 content.origin.y,
                 content.size.width,
-                (content.size.height - 24.).max(0.),
+                content.size.height - status_height,
             ),
             status: Rect::new(
                 content.origin.x,
-                bounds.origin.y + bounds.size.height - 24.,
+                content.origin.y + content.size.height - status_height,
                 content.size.width,
-                24.0,
+                status_height,
             ),
             sidebar_width,
         }
@@ -1854,10 +1867,23 @@ impl Layout {
         files_split(sidebar, detail, self.sidebar_policy, &self.sidebar_resize)
     }
 
+    fn favorite_heading(&self, scroll: f32) -> Rect {
+        Rect::new(
+            self.sidebar.origin.x + 16.0,
+            self.sidebar.origin.y + 16.0 - scroll,
+            (self.sidebar_width - 30.0).max(0.0),
+            self.heading_height,
+        )
+    }
+
+    fn favorite_start(&self) -> f32 {
+        self.heading_height + 24.0
+    }
+
     fn favorite_rect(&self, index: usize, scroll: f32) -> Rect {
         Rect::new(
             self.sidebar.origin.x + 8.0,
-            self.sidebar.origin.y + 42.0 + index as f32 * self.favorite_pitch - scroll,
+            self.sidebar.origin.y + self.favorite_start() + index as f32 * self.favorite_pitch - scroll,
             (self.sidebar_width - 16.0).max(0.0),
             if self.input == InputMode::Touch {
                 self.metrics.control_height
@@ -1872,6 +1898,21 @@ impl Layout {
         } else {
             20.0
         }
+    }
+}
+
+#[test]
+fn expanded_caption_fonts_reserve_space_for_headings_and_the_status_line() {
+    let bounds = Rect::new(0., 0., 920., 640.);
+    for mut theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+        theme.typography.caption.size = 26.0;
+        theme.typography.caption.line_height = 32.0;
+        let layout = Layout::with_theme(bounds, WindowEnvironment::default(), &theme);
+        let first = layout.favorite_rect(0, 0.0);
+        assert!(first.origin.y - layout.sidebar.origin.y - 16.0 >= 36.0,
+            "caption line exceeds its allocated height");
+        assert!(layout.status.size.height >= 32.0);
+        assert_eq!(layout.content.origin.y + layout.content.size.height, layout.status.origin.y);
     }
 }
 
@@ -1892,7 +1933,7 @@ fn paint_toolbar(layout: &Layout, state: &FilesState, context: &mut PaintContext
 }
 
 fn tree_start_y(layout: &Layout, state: &FilesState) -> f32 {
-    layout.sidebar.origin.y + 42.0 + state.sidebar_items.len() as f32 * layout.favorite_pitch + 24.0
+    layout.sidebar.origin.y + layout.favorite_start() + state.sidebar_items.len() as f32 * layout.favorite_pitch + 24.0
         - state.sidebar_scroll
 }
 fn tree_row_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
@@ -1904,7 +1945,7 @@ fn tree_row_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
     )
 }
 fn maximum_sidebar_scroll(layout: &Layout, state: &FilesState) -> f32 {
-    (42.0
+    (layout.favorite_start()
         + state.sidebar_items.len() as f32 * layout.favorite_pitch
         + 24.0
         + state.folder_tree.rows().len() as f32 * layout.tree_pitch
@@ -2130,7 +2171,7 @@ mod tests {
             let view = FilesView::new_with_activation(fixture.clone(), language, None, None);
             let bounds = Rect::new(0., 0., 920., 640.);
             let environment = WindowEnvironment::default();
-            let initial = view.layout(bounds, environment, &theme);
+            let initial = view.layout(bounds, environment, &theme, 1.0);
             let mut measure = TextMeasurer::new();
             let mut draw = DisplayList::new();
             let mut nodes = Vec::new();
@@ -2154,7 +2195,7 @@ mod tests {
                 &ViewEvent::KeyPressed { key: Key::ArrowRight, modifiers: Default::default() },
                 &mut events,
             ).is_consumed());
-            let keyboard = view.layout(bounds, environment, &theme);
+            let keyboard = view.layout(bounds, environment, &theme, 1.0);
             assert!(keyboard.sidebar_width > initial.sidebar_width);
             let origin = Point::new(keyboard.sidebar_width + 0.5, keyboard.body.origin.y + 165.);
             for event in [
@@ -2167,13 +2208,13 @@ mod tests {
             ] {
                 assert!(view.handle_event(bounds, &event, &mut events).is_consumed());
             }
-            let pointer = view.layout(bounds, environment, &theme);
+            let pointer = view.layout(bounds, environment, &theme, 1.0);
             assert!(pointer.sidebar_width >= keyboard.sidebar_width + 40.);
             assert!(pointer.content.origin.x > keyboard.content.origin.x);
-            let narrower = view.layout(Rect::new(0., 0., 515., 640.), environment, &theme);
+            let narrower = view.layout(Rect::new(0., 0., 515., 640.), environment, &theme, 1.0);
             assert!(narrower.sidebar_width < pointer.sidebar_width);
             assert!(narrower.content.size.width >= 320.);
-            assert_eq!(view.clone().layout(bounds, environment, &theme).sidebar_width, pointer.sidebar_width);
+            assert_eq!(view.clone().layout(bounds, environment, &theme, 1.0).sidebar_width, pointer.sidebar_width);
         }
         std::fs::remove_dir(fixture).unwrap();
     }
@@ -2199,7 +2240,7 @@ mod tests {
             bounds,
             &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer),
         );
-        let content = view.layout(bounds, WindowEnvironment::default(), &theme).content;
+        let content = view.layout(bounds, WindowEnvironment::default(), &theme, 1.0).content;
         let frame = FilesView::operation_button(FilesView::operation_frame(bounds, content), 2);
         let position = Point::new(frame.origin.x + 20.0, frame.origin.y + 12.0);
         let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);

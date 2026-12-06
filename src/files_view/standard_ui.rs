@@ -573,15 +573,11 @@ pub(super) fn paint_sidebar(layout: &Layout, state: &FilesState, context: &mut P
     context.display_list.push(DrawCommand::PushClip {
         rect: layout.sidebar,
     });
-    Text::caption(state.language.text("Favorites", "よく使う項目")).tone(TextTone::Secondary).paint(
-        Rect::new(
-            layout.sidebar.origin.x + 16.,
-            layout.sidebar.origin.y + 16. - state.sidebar_scroll,
-            layout.sidebar_width - 30.,
-            18.,
-        ),
-        context,
-    );
+    Text::caption(state.language.text("Favorites", "よく使う項目"))
+        .tone(TextTone::Secondary)
+        .single_line(true)
+        .center_visible_ink(true)
+        .paint(layout.favorite_heading(state.sidebar_scroll), context);
     VStack::new().child(viewkit::prelude::Divider::new()).paint(
         Rect::new(
             layout.sidebar.origin.x + 12.,
