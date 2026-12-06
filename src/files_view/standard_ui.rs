@@ -632,7 +632,7 @@ fn entry_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
         }
     }
 }
-fn name_rect(bounds: Rect, mode: ViewMode) -> Rect {
+fn name_rect(bounds: Rect, mode: ViewMode, grid_name_height: f32) -> Rect {
     if mode == ViewMode::List {
         let column = list_columns(bounds)[0];
         Rect::new(
@@ -643,14 +643,15 @@ fn name_rect(bounds: Rect, mode: ViewMode) -> Rect {
         )
     } else {
         Rect::new(
-            bounds.origin.x + 6.,
-            bounds.origin.y + 78.,
-            bounds.size.width - 12.,
-            28.,
+            bounds.origin.x + GRID_NAME_INSET,
+            bounds.origin.y + GRID_NAME_TOP,
+            (bounds.size.width - GRID_NAME_INSET * 2.0).max(0.0),
+            grid_name_height,
         )
     }
 }
 struct EntryContent {
+    grid_name_height: f32,
     entry: FileEntry,
     image: FileImage,
     mode: ViewMode,
@@ -659,7 +660,7 @@ struct EntryContent {
 }
 impl View for EntryContent {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        let name = name_rect(bounds, self.mode);
+        let name = name_rect(bounds, self.mode, self.grid_name_height);
         let image = if self.mode == ViewMode::List {
             let col = list_columns(bounds)[0];
             Rect::new(
@@ -680,10 +681,10 @@ impl View for EntryContent {
         if !self.editing {
             Text::styled(
                 &self.entry.name,
-                if self.mode == ViewMode::List || context.environment().input_mode == InputMode::Touch {
+                if self.mode == ViewMode::List {
                     TextRole::Label
                 } else {
-                    TextRole::Caption
+                    grid_name_role(context.environment().input_mode)
                 },
             )
             .center_visible_ink(true)
@@ -772,6 +773,7 @@ fn content_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
                     state.browser.view_mode() == ViewMode::List && index + 1 < entries.len(),
                 )
                 .content(EntryContent {
+                    grid_name_height: layout.grid_name_height,
                     entry: (*entry).clone(),
                     image: file_image(state, entry),
                     mode: state.browser.view_mode(),
@@ -794,7 +796,11 @@ fn rename_field(layout: &Layout, state: &FilesState) -> Option<Placed> {
         .iter()
         .position(|entry| entry.path == edit.path)?;
     Some(Placed::new(
-        name_rect(entry_rect(layout, state, index), state.browser.view_mode()),
+        name_rect(
+            entry_rect(layout, state, index),
+            state.browser.view_mode(),
+            layout.grid_name_height,
+        ),
         name_field(layout, state, edit),
     ))
 }
@@ -1534,6 +1540,76 @@ assert!(first.origin.y >= layout.content.origin.y + header_text.line_height);
                 }
             }
         }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scaled_grid_keeps_common_names_readable_and_aligned_with_hits() {
+        use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
+
+        let (root, view) = fixture();
+        let mut state = view.state.borrow_mut();
+        for name in ["Downloads", "ダウンロード"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        state.browser.reload();
+        state.browser.set_view_mode(ViewMode::Grid);
+
+        for (theme, language, name) in [
+            (Theme::MATERIAL_LIGHT, Language::English, "Downloads"),
+            (Theme::MATERIAL_DARK, Language::Japanese, "ダウンロード"),
+        ] {
+            state.language = language;
+            let index = state.browser.entries().iter().position(|entry| entry.name == name).unwrap();
+            for input_mode in [InputMode::Pointer, InputMode::Touch] {
+                let environment = WindowEnvironment { input_mode, ..WindowEnvironment::default() };
+                let mut scaled_theme = theme;
+                let scale = 2.0;
+                scaled_theme.typography.caption.size *= scale;
+                scaled_theme.typography.caption.line_height *= scale;
+                scaled_theme.typography.label.size *= scale;
+                scaled_theme.typography.label.line_height *= scale;
+
+                for width in [430.0, 920.0] {
+                    let bounds = Rect::new(0.0, 0.0, width, 760.0);
+                    let normal = Layout::with_theme(bounds, environment, &theme);
+                    let layout = Layout::with_sidebar(
+                        bounds, environment, &theme, (SidebarResizeState::default(), "Sidebar"), scale,
+                    );
+                    let cell = entry_rect(&layout, &state, index);
+                    let mut text = TextMeasurer::new();
+                    let mut display = DisplayList::new();
+                    paint_content(
+                        &layout,
+                        &state,
+                        &mut PaintContext::new(
+                            &mut display, &scaled_theme, &scaled_theme.typography, &mut text,
+                        ).with_environment(environment),
+                    );
+                    let command = display.commands().iter().find_map(|operation| match operation {
+                        DrawCommand::DrawText { command }
+                            if command.text == name && cell.intersection(command.bounds).is_some() =>
+                                Some(command),
+                        _ => None,
+                    }).unwrap_or_else(|| panic!("The enlarged grid name {name} was abbreviated"));
+                    assert!(command.bounds.size.height >= command.line_height);
+                    let visible = cell.intersection(command.bounds).unwrap();
+                    assert!((visible.size.width - command.bounds.size.width).abs() < 0.01);
+                    assert!((visible.size.height - command.bounds.size.height).abs() < 0.01);
+                    assert!(
+                        cell.origin.x + cell.size.width
+                            <= layout.content.origin.x + layout.content.size.width + 0.01
+                    );
+                    assert_eq!(
+                        hit_test(&layout, Point::new(cell.origin.x + 3.0, cell.origin.y + 3.0), &state),
+                        Some(HitTarget::Entry(index)),
+                    );
+                    assert!(grid_column_count(&layout) <= grid_column_count(&normal));
+                }
+            }
+        }
+
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

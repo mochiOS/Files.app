@@ -40,6 +40,9 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const GRID_TITLE_TOP: f32 = 16.0;
 const GRID_TITLE_BOTTOM: f32 = 12.0;
 const GRID_SIDE_INSET: f32 = 24.0;
+const GRID_NAME_INSET: f32 = 6.0;
+const GRID_NAME_TOP: f32 = 78.0;
+const GRID_NAME_MINIMUM_HEIGHT: f32 = 28.0;
 const CONTEXT_COMMAND_OPEN: u32 = 1;
 const CONTEXT_COMMAND_RELOAD: u32 = 2;
 const CONTEXT_COMMAND_NEW_FOLDER: u32 = 3;
@@ -1757,6 +1760,7 @@ struct Layout {
     heading_height: f32,
     list_header_height: f32,
     grid_title_height: f32,
+    grid_name_height: f32,
     tree_pitch: f32,
     bounds: Rect,
     body: Rect,
@@ -1799,7 +1803,10 @@ impl Layout {
         let grid_title_height = 32.0_f32.max((title.line_height.max(title.size) * font_scale).ceil());
         let list_header_height = theme.layout.compact_control_height
             .max(heading_height + theme.spacing.small);
-        let metrics = InteractionMetrics::new(theme, environment.input_mode);
+        let mut metrics = InteractionMetrics::new(theme, environment.input_mode);
+        let name_style = theme.typography.style(grid_name_role(environment.input_mode));
+        let grid_name_height = GRID_NAME_MINIMUM_HEIGHT
+            .max((name_style.line_height.max(name_style.size) * font_scale).ceil());
         let touch = environment.input_mode == InputMode::Touch;
         let stacked_toolbar = touch
             && bounds.size.width
@@ -1831,6 +1838,15 @@ impl Layout {
             files_split(EmptyView, EmptyView, sidebar_policy, &sidebar_resize)
                 .content_regions(body, theme);
         let sidebar_width = sidebar.size.width;
+        let grid_width = (content.size.width - GRID_SIDE_INSET * 2.0).max(1.0);
+        let name_insets = GRID_NAME_INSET * 2.0;
+        metrics.grid_cell.width = ((metrics.grid_cell.width - name_insets) * font_scale.max(1.0)
+            + name_insets)
+            .ceil()
+            .min(grid_width);
+        metrics.grid_cell.height = metrics.grid_cell.height.max(
+            GRID_NAME_TOP + grid_name_height + theme.spacing.extra_small,
+        );
         let status_height = (heading_height + 6.0).min(content.size.height);
         Self {
             input: environment.input_mode,
@@ -1841,6 +1857,7 @@ impl Layout {
             heading_height,
             list_header_height,
             grid_title_height,
+            grid_name_height,
             tree_pitch: if touch { metrics.row_height } else { 32.0 },
             bounds,
             body,
@@ -2056,7 +2073,6 @@ fn hit_test(layout: &Layout, point: Point, state: &FilesState) -> Option<HitTarg
                     point.y - layout.content.origin.y - header_height - 12.0 + state.scroll;
                 if y >= 0.0
                     && x >= 0.0
-                    && y >= 0.0
                     && (x / layout.metrics.grid_cell.width) < columns as f32
                 {
                     Some(
@@ -2092,6 +2108,13 @@ fn maximum_scroll(layout: &Layout, state: &FilesState) -> f32 {
         }
     };
     (content_height - layout.content.size.height).max(0.0)
+}
+
+fn grid_name_role(input: InputMode) -> TextRole {
+    match input {
+        InputMode::Touch => TextRole::Label,
+        InputMode::Pointer => TextRole::Caption,
+    }
 }
 
 fn grid_column_count(layout: &Layout) -> usize {
