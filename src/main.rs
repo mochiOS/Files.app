@@ -150,7 +150,7 @@ impl SystemPanelBody {
             let submit_name = name.clone();
             let submit_overwrite = overwrite.clone();
             let name_field = TextField::with_interaction(name.clone())
-                .size(TextFieldSize::Small)
+                .size(TextFieldSize::Medium)
                 .placeholder(language.text("File name", "ファイル名"))
                 .on_submit(move || {
                     complete_save_selection(
@@ -215,7 +215,9 @@ impl SystemPanelBody {
         let stacked = self.name_field.is_some() && actions_width + gap + name_min > width;
         let rows = if stacked { 2.0 } else { 1.0 };
         let between_rows = if stacked { gap } else { 0.0 };
-        let row_height = cancel_size.height.max(accept_size.height).max(label.height)
+        let field_height = self.name_field.as_ref()
+            .map_or(0.0, |field| field.measure(unconstrained, context).height);
+        let row_height = cancel_size.height.max(accept_size.height).max(label.height).max(field_height)
             .min(((bounds.size.height - 2.0 * padding - between_rows) / rows).max(0.0));
         let footer_height = (2.0 * padding + rows * row_height + between_rows).min(bounds.size.height);
         let content = Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height - footer_height);
@@ -826,6 +828,43 @@ mod save_panel_tests {
                 for label in [cancel, save, filename] {
                     assert!(nodes.iter().any(|node| node.focusable && node.label.as_deref() == Some(label)));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_save_footer_uses_the_full_height_of_the_filename_field() {
+        use viewkit::typography::TextMeasurer;
+
+        let directory = Directory::new();
+        for (language, theme, name) in [
+            (Language::English, Theme::MATERIAL_LIGHT, "Example.txt"),
+            (Language::Japanese, Theme::MATERIAL_DARK, "無題.txt"),
+        ] {
+            let panel = SystemPanelBody::new(SystemPanelConfiguration {
+                workspace_endpoint: 0,
+                token: [0; workspace_protocol::FILE_PANEL_TOKEN_LEN],
+                mode: workspace_protocol::FILE_PANEL_MODE_SAVE,
+                title: name.into(),
+                initial_directory: directory.0.to_string_lossy().into_owned(),
+                suggested_name: name.into(),
+                allowed_content_types: vec![],
+            }, language);
+            let mut text = TextMeasurer::new();
+            let mut context = MeasureContext {
+                theme: &theme, typography: &theme.typography, text_measurer: &mut text,
+            };
+            let expected = panel.name_field.as_ref().unwrap().measure(
+                Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY)),
+                &mut context,
+            );
+            for width in [360.0, 920.0] {
+                let layout = panel.panel_layout(Rect::new(0., 0., width, 480.), &mut context);
+                let (_, filename) = layout.name.unwrap();
+                assert!(filename.size.height >= expected.height, "the save footer clipped the filename field");
+                assert!(filename.intersection(layout.cancel).is_none());
+                assert!(filename.intersection(layout.accept).is_none());
+                assert!(layout.content.intersection(layout.footer).is_none());
             }
         }
     }
