@@ -362,20 +362,28 @@ fn complete_save_selection(
                             Err(error) => files.report_error(error),
                         }
                     });
-            let content = VStack::new()
+            let message = VStack::new()
                 .gap(StackGap::Medium)
                 .alignment(StackAlignment::Stretch)
                 .child(Text::styled(title.clone(), TextRole::TitleSmall))
                 .child(Text::body(language.text(
                     "A file with this name already exists. Replacing it will overwrite its contents.",
                     "同じ名前のファイルがあります。置き換えると、現在の内容が上書きされます。",
-                )))
-                .child(Spacer::new())
+                )));
+            let content = VStack::new()
+                .gap(StackGap::Medium)
+                .alignment(StackAlignment::Stretch)
+                .child(Scroll::vertical(message)
+                    .reserve_vertical_scrollbar_space()
+                    .layout()
+                    .flex_grow(1.0))
                 .child(HStack::new()
                     .gap(StackGap::Small)
                     .distribution(StackDistribution::End)
                     .child(cancel_button)
-                    .child(replace_button));
+                    .child(replace_button)
+                    .layout()
+                    .flex_shrink(0.0));
             let dialog = Dialog::new()
                 .accessibility_label(title)
                 .on_dismiss(move || {
@@ -928,6 +936,105 @@ mod save_panel_tests {
             fs::read(directory.0.join("existing.txt")).unwrap(),
             b"original"
         );
+    }
+
+    #[test]
+    fn long_overwrite_warning_scrolls_without_moving_actions() {
+        use viewkit::{
+            accessibility::AccessibilityRole, draw_command::{DisplayList, DrawCommand},
+            typography::TextMeasurer,
+        };
+
+        let directory = Directory::new();
+        for (language, mut theme, filename, cancel, replace) in [
+            (
+                Language::English, Theme::MATERIAL_LIGHT,
+                format!("{}{}.txt", "Material-Accessibility-".repeat(8), "review"),
+                "Cancel", "Replace",
+            ),
+            (
+                Language::Japanese, Theme::MATERIAL_DARK,
+                format!("{}.txt", "デザイン基盤とアクセシビリティの検証".repeat(4)),
+                "キャンセル", "置き換える",
+            ),
+        ] {
+            fs::write(directory.0.join(&filename), b"original").unwrap();
+            let panel = SystemPanelBody::new(SystemPanelConfiguration {
+                workspace_endpoint: 0,
+                token: [0; workspace_protocol::FILE_PANEL_TOKEN_LEN],
+                mode: workspace_protocol::FILE_PANEL_MODE_SAVE,
+                title: "Save As".into(),
+                initial_directory: directory.0.to_string_lossy().into_owned(),
+                suggested_name: filename.clone(),
+                allowed_content_types: vec![],
+            }, language);
+            let scale = 24.0 / 13.0;
+            for style in [
+                &mut theme.typography.title_small, &mut theme.typography.body,
+                &mut theme.typography.label,
+            ] {
+                style.size *= scale;
+                style.line_height *= scale;
+                style.letter_spacing *= scale;
+            }
+            let bounds = Rect::new(10.0, 40.0, 370.0, 320.0);
+            let mut text = TextMeasurer::new();
+            let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+            let accept = panel.panel_layout(bounds, &mut context.measure_context()).accept;
+            let position = Point::new(accept.origin.x + accept.size.width * 0.5,
+                                      accept.origin.y + accept.size.height * 0.5);
+            for event in [
+                ViewEvent::PointerPressed { position, button: PointerButton::Primary },
+                ViewEvent::PointerReleased { position, button: PointerButton::Primary },
+            ] {
+                panel.handle_event(bounds, &event, &mut context);
+            }
+            assert!(panel.overwrite.borrow().is_some());
+
+            let observe = |text: &mut TextMeasurer| {
+                let mut nodes = Vec::new();
+                let mut display = DisplayList::new();
+                panel.paint(
+                    bounds,
+                    &mut PaintContext::new(&mut display, &theme, &theme.typography, text)
+                        .with_viewport_bounds(bounds)
+                        .with_accessibility_nodes(&mut nodes),
+                );
+                let scope = nodes.iter().position(|node| node.role == AccessibilityRole::Dialog)
+                    .expect("overwrite dialog must publish a focus scope");
+                assert!(nodes[scope].focus_scope);
+                let actions = [cancel, replace].map(|label| nodes[scope + 1..].iter()
+                    .find(|node| node.role == AccessibilityRole::Button && node.label.as_deref() == Some(label))
+                    .map(|node| (node.bounds, node.focusable && node.enabled)));
+                let warning = display.commands().iter().find_map(|draw| match draw {
+                    DrawCommand::DrawText { command }
+                        if command.text.starts_with(language.text("A file with this name", "同じ名前のファイルが")) =>
+                            Some(command.bounds),
+                    _ => None,
+                }).expect("the overwrite warning was laid out");
+                (nodes[scope].bounds, warning, actions)
+            };
+            let (dialog, initial_warning, actions) = observe(&mut text);
+            panel.handle_event(bounds, &ViewEvent::KeyPressed {
+                key: Key::End, modifiers: KeyModifiers::default(),
+            }, &mut EventContext::new(&theme, &theme.typography, &mut text));
+            let (_, final_warning, after_scroll) = observe(&mut text);
+            assert!(final_warning.origin.y < initial_warning.origin.y,
+                    "the long overwrite warning cannot be read with the keyboard");
+            assert_eq!(actions, after_scroll, "dialog actions must stay in place while reading");
+            let [Some((cancel_bounds, true)), Some((replace_bounds, true))] = actions else {
+                panic!("both overwrite actions must remain enabled and focusable");
+            };
+            assert!(cancel_bounds.intersection(replace_bounds).is_none());
+            for action in [cancel_bounds, replace_bounds] {
+                assert!(action.size.height >= theme.controls.small_height);
+                assert!(action.origin.x >= dialog.origin.x && action.origin.y >= dialog.origin.y
+                    && action.origin.x + action.size.width <= dialog.origin.x + dialog.size.width + 0.01
+                    && action.origin.y + action.size.height <= dialog.origin.y + dialog.size.height + 0.01);
+                assert!(final_warning.origin.y + final_warning.size.height <= action.origin.y);
+            }
+            assert_eq!(fs::read(directory.0.join(&filename)).unwrap(), b"original");
+        }
     }
 
     #[test]
