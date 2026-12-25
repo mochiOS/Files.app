@@ -41,7 +41,7 @@ impl App for ConfirmationApp {
     }
     fn window(&self) -> WindowOptions {
         WindowOptions::new("Change Default Application")
-            .size(560.0, 280.0)
+            .size_profile(viewkit::app::WindowProfile::Chooser)
             .resizable(false)
     }
     fn body(&self, _: &ViewContext) -> Self::Body {

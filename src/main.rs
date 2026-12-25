@@ -39,7 +39,7 @@ impl App for FilesApp {
 
     fn window(&self) -> WindowOptions {
         WindowOptions::new(self.files.language().text("Files", "ファイル"))
-            .size(920.0, 640.0)
+            .size_profile(viewkit::app::WindowProfile::Browser)
             .resizable(true)
     }
 
@@ -505,7 +505,7 @@ impl App for SystemPanelApp {
     fn window(&self) -> WindowOptions {
         let configuration = SYSTEM_PANEL.get().expect("system panel configuration");
         WindowOptions::new(&configuration.title)
-            .size(920.0, 640.0)
+            .size_profile(viewkit::app::WindowProfile::Browser)
             .resizable(true)
     }
 
