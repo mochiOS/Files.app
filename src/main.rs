@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::dialog as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 mod browser;
 mod batch;
 mod file_association;
@@ -201,9 +203,9 @@ impl SystemPanelBody {
 
     fn panel_layout(&self, bounds: Rect, context: &mut MeasureContext<'_>) -> PanelLayout {
         let theme = context.theme;
-        let padding = theme.spacing.medium.min(bounds.size.width * 0.1).min(bounds.size.height * 0.1);
+        let padding = theme.spacing.medium.min(bounds.size.width * ui_size::INSET_LIMIT).min(bounds.size.height * ui_size::INSET_LIMIT);
         let width = (bounds.size.width - 2.0 * padding).max(0.0);
-        let gap = theme.spacing.small.min(width * 0.1);
+        let gap = theme.spacing.small.min(width * ui_size::INSET_LIMIT);
         let unconstrained = Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY));
         let cancel_size = self.cancel.measure(unconstrained, context);
         let accept_size = self.accept.measure(unconstrained, context);
@@ -401,12 +403,12 @@ fn overwrite_bounds(bounds: Rect, theme: &Theme) -> Rect {
     let width = theme
         .layout
         .dialog_width
-        .min((bounds.size.width - 32.0).max(0.0));
+        .min((bounds.size.width - UiSpacing::DEFAULT.double_extra_large).max(0.0));
     let height = theme
         .layout
         .dialog_height
-        .max(220.0)
-        .min((bounds.size.height - 32.0).max(0.0));
+        .max(ui_size::MIN_HEIGHT)
+        .min((bounds.size.height - UiSpacing::DEFAULT.double_extra_large).max(0.0));
     Rect::new(
         bounds.origin.x + (bounds.size.width - width) / 2.0,
         bounds.origin.y + (bounds.size.height - height) / 2.0,

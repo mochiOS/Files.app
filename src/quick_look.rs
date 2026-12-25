@@ -1,4 +1,5 @@
 //! Files' Quick Look UI. Apps generate content; Files owns browsing and presentation.
+use viewkit::theme::component_metrics::preview as ui_size;
 use appcore::{
     document::{DocumentIconResolver, preview::PreviewContent},
     task::{TaskError, TaskScope, TaskSlot},
@@ -383,8 +384,8 @@ struct Layout {
 }
 impl Layout {
     fn new(bounds: Rect, theme: &Theme) -> Self {
-        let width = (bounds.size.width - theme.dialog.padding * 2.).clamp(0., 760.);
-        let height = (bounds.size.height - theme.dialog.padding * 2.).clamp(0., 560.);
+        let width = (bounds.size.width - theme.dialog.padding * 2.).clamp(0., ui_size::MAX_WIDTH);
+        let height = (bounds.size.height - theme.dialog.padding * 2.).clamp(0., ui_size::MAX_HEIGHT);
         let panel = Rect::new(
             bounds.origin.x + (bounds.size.width - width) / 2.,
             bounds.origin.y + (bounds.size.height - height) / 2.,
@@ -403,21 +404,21 @@ impl Layout {
             panel,
             title: Rect::new(x + side + gap, y, (w - side * 3. - gap * 3.).max(0.), side),
             content: Rect::new(x, y + side + gap, w, (h - side - footer - gap * 2.).max(0.)),
-            status: Rect::new(x, y + h - footer, (w - 80.).max(0.), footer),
+            status: Rect::new(x, y + h - footer, (w - ui_size::ACTION_SPACE).max(0.), footer),
             buttons: [
                 Rect::new(x, y, side, side),
                 Rect::new(x + w - side * 2. - gap, y, side, side),
                 Rect::new(x + w - side, y, side, side),
-                Rect::new(x + (w - 72.).max(0.), y + h - footer, 72., footer),
+                Rect::new(x + (w - ui_size::ACTION_WIDTH).max(0.), y + h - footer, ui_size::ACTION_WIDTH, footer),
             ],
         }
     }
     fn message(&self) -> Rect {
         Rect::new(
             self.content.origin.x,
-            self.content.origin.y + (self.content.size.height - 48.).max(0.) / 2.,
+            self.content.origin.y + (self.content.size.height - ui_size::MESSAGE_HEIGHT).max(0.) / 2.,
             self.content.size.width,
-            48.,
+            ui_size::MESSAGE_HEIGHT,
         )
     }
 }

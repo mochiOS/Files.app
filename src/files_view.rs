@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::browser as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 mod standard_ui;
 
 use std::cell::{Cell, RefCell};
@@ -833,16 +835,16 @@ impl FilesView {
     }
 
     fn operation_frame(bounds: Rect, content: Rect) -> Rect {
-        let compact = content.size.width < 400.;
+        let compact = content.size.width < ui_size::COMPACT_WIDTH;
         let width = if compact {
-            (bounds.size.width - 32.).max(0.)
+            (bounds.size.width - UiSpacing::DEFAULT.double_extra_large).max(0.)
         } else {
             content.size.width
         };
-        let height = if compact { 148. } else { 116. };
+        let height = if compact { ui_size::COMPACT_HEIGHT } else { ui_size::REGULAR_HEIGHT };
         Rect::new(
             if compact {
-                bounds.origin.x + 16.
+                bounds.origin.x + UiSpacing::DEFAULT.large
             } else {
                 content.origin.x
             },
@@ -852,13 +854,13 @@ impl FilesView {
         )
     }
     fn operation_button(frame: Rect, index: usize) -> Rect {
-        let columns = if frame.size.width < 400. { 2 } else { 3 };
-        let width = ((frame.size.width - 32.) / columns as f32 - 8.).clamp(0., 104.);
+        let columns = if frame.size.width < ui_size::COMPACT_WIDTH { 2 } else { 3 };
+        let width = ((frame.size.width - UiSpacing::DEFAULT.double_extra_large) / columns as f32 - UiSpacing::DEFAULT.small).clamp(0., ui_size::ACTION_WIDTH);
         Rect::new(
-            frame.origin.x + 16. + (index % columns) as f32 * (width + 8.),
-            frame.origin.y + 42. + (index / columns) as f32 * 32.,
+            frame.origin.x + UiSpacing::DEFAULT.large + (index % columns) as f32 * (width + UiSpacing::DEFAULT.small),
+            frame.origin.y + ui_size::ACTION_TOP + (index / columns) as f32 * ui_size::ACTION_PITCH,
             width,
-            28.,
+            ui_size::ACTION_HEIGHT,
         )
     }
 
@@ -983,9 +985,9 @@ impl View for FilesView {
             }
             Text::caption(status).single_line(true).center_visible_ink(true).paint(
                 Rect::new(
-                    layout.status.origin.x + 16.,
+                    layout.status.origin.x + UiSpacing::DEFAULT.large,
                     layout.status.origin.y,
-                    (layout.status.size.width - 32.).max(0.),
+                    (layout.status.size.width - UiSpacing::DEFAULT.double_extra_large).max(0.),
                     layout.status.size.height,
                 ),
                 context,
@@ -1024,10 +1026,10 @@ impl View for FilesView {
             };
             Text::label(message).single_line(true).paint(
                 Rect::new(
-                    frame.origin.x + 16.0,
-                    frame.origin.y + 12.0,
-                    (frame.size.width - 32.0).max(0.0),
-                    22.0,
+                    frame.origin.x + UiSpacing::DEFAULT.large,
+                    frame.origin.y + UiSpacing::DEFAULT.medium,
+                    (frame.size.width - UiSpacing::DEFAULT.double_extra_large).max(0.0),
+                    ui_size::PROMPT_HEADING,
                 ),
                 context,
             );
@@ -1203,7 +1205,7 @@ impl View for FilesView {
             {
                 if Self::confirm_delete(
                     &mut state,
-                    Point::new(layout.content.origin.x + 24., layout.content.origin.y + 24.),
+                    Point::new(layout.content.origin.x + UiSpacing::DEFAULT.extra_large, layout.content.origin.y + UiSpacing::DEFAULT.extra_large),
                     context,
                 ) {
                     context.request_redraw();
@@ -1820,9 +1822,9 @@ impl Layout {
     ) -> Self {
         let bounds = environment.content_bounds(bounds);
         let caption = theme.typography.style(TextRole::Caption);
-        let heading_height = 18.0_f32.max((caption.line_height.max(caption.size) * font_scale).ceil());
+        let heading_height = ui_size::CAPTION_HEIGHT.max((caption.line_height.max(caption.size) * font_scale).ceil());
         let title = theme.typography.style(TextRole::TitleSmall);
-        let grid_title_height = 32.0_f32.max((title.line_height.max(title.size) * font_scale).ceil());
+        let grid_title_height = UiSpacing::DEFAULT.double_extra_large.max((title.line_height.max(title.size) * font_scale).ceil());
         let list_header_height = theme.layout.compact_control_height
             .max(heading_height + theme.spacing.small);
         let mut metrics = InteractionMetrics::new(theme, environment.input_mode);
@@ -1848,14 +1850,14 @@ impl Layout {
             (bounds.size.height - toolbar_height).max(0.),
         );
         let preferred = if touch {
-            theme.layout.navigation_sidebar_width.min(body.size.width * 0.32)
+            theme.layout.navigation_sidebar_width.min(body.size.width * ui_size::SIDEBAR_FRACTION)
         } else {
             theme.layout.navigation_sidebar_width
         };
         let sidebar_policy = SidebarWidth::Flexible {
-            minimum: 160.0_f32.min(body.size.width * 0.32),
+            minimum: ui_size::SIDEBAR_MIN.min(body.size.width * ui_size::SIDEBAR_FRACTION),
             ideal: Some(preferred),
-            maximum: preferred.max(360.0),
+            maximum: preferred.max(ui_size::SIDEBAR_MAX),
         };
         let (sidebar, _, content) =
             files_split(EmptyView, EmptyView, sidebar_policy, &sidebar_resize)
@@ -1870,7 +1872,7 @@ impl Layout {
         metrics.grid_cell.height = metrics.grid_cell.height.max(
             grid.label_top() + grid_name_height + theme.spacing.extra_small,
         );
-        let status_height = (heading_height + 6.0).min(content.size.height);
+        let status_height = (heading_height + ui_size::STATUS_PADDING).min(content.size.height);
         Self {
             input: environment.input_mode,
             metrics,
@@ -1882,7 +1884,7 @@ impl Layout {
             grid,
             grid_title_height,
             grid_name_height,
-            tree_pitch: if touch { metrics.row_height } else { 32.0 },
+            tree_pitch: if touch { metrics.row_height } else { UiSpacing::DEFAULT.double_extra_large },
             bounds,
             body,
             sidebar_policy,
@@ -1926,26 +1928,26 @@ impl Layout {
 
     fn favorite_heading(&self, scroll: f32) -> Rect {
         Rect::new(
-            self.sidebar.origin.x + 16.0,
-            self.sidebar.origin.y + 16.0 - scroll,
-            (self.sidebar_width - 30.0).max(0.0),
+            self.sidebar.origin.x + UiSpacing::DEFAULT.large,
+            self.sidebar.origin.y + UiSpacing::DEFAULT.large - scroll,
+            (self.sidebar_width - ui_size::SIDEBAR_RESERVED).max(0.0),
             self.heading_height,
         )
     }
 
     fn favorite_start(&self) -> f32 {
-        self.heading_height + 24.0
+        self.heading_height + UiSpacing::DEFAULT.extra_large
     }
 
     fn favorite_rect(&self, index: usize, scroll: f32) -> Rect {
         Rect::new(
-            self.sidebar.origin.x + 8.0,
+            self.sidebar.origin.x + UiSpacing::DEFAULT.small,
             self.sidebar.origin.y + self.favorite_start() + index as f32 * self.favorite_pitch - scroll,
-            (self.sidebar_width - 16.0).max(0.0),
+            (self.sidebar_width - UiSpacing::DEFAULT.large).max(0.0),
             if self.input == InputMode::Touch {
                 self.metrics.control_height
             } else {
-                29.0
+                ui_size::FAVORITE_HEIGHT
             },
         )
     }
@@ -1953,7 +1955,7 @@ impl Layout {
         if self.input == InputMode::Touch {
             self.metrics.control_height
         } else {
-            20.0
+            ui_size::ICON
         }
     }
 }
@@ -1990,23 +1992,23 @@ fn paint_toolbar(layout: &Layout, state: &FilesState, context: &mut PaintContext
 }
 
 fn tree_start_y(layout: &Layout, state: &FilesState) -> f32 {
-    layout.sidebar.origin.y + layout.favorite_start() + state.sidebar_items.len() as f32 * layout.favorite_pitch + 24.0
+    layout.sidebar.origin.y + layout.favorite_start() + state.sidebar_items.len() as f32 * layout.favorite_pitch + UiSpacing::DEFAULT.extra_large
         - state.sidebar_scroll
 }
 fn tree_row_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
     Rect::new(
-        layout.sidebar.origin.x + 8.0,
+        layout.sidebar.origin.x + UiSpacing::DEFAULT.small,
         tree_start_y(layout, state) + index as f32 * layout.tree_pitch,
-        layout.sidebar_width - 16.0,
+        layout.sidebar_width - UiSpacing::DEFAULT.large,
         layout.tree_pitch - 2.0,
     )
 }
 fn maximum_sidebar_scroll(layout: &Layout, state: &FilesState) -> f32 {
     (layout.favorite_start()
         + state.sidebar_items.len() as f32 * layout.favorite_pitch
-        + 24.0
+        + UiSpacing::DEFAULT.extra_large
         + state.folder_tree.rows().len() as f32 * layout.tree_pitch
-        + 12.0
+        + UiSpacing::DEFAULT.medium
         - layout.sidebar.size.height)
         .max(0.0)
 }
@@ -2017,19 +2019,19 @@ fn list_columns(bounds: Rect) -> [Rect; 4] {
     let width = bounds.size.width.max(0.);
     // Content columns use the spacing grid, not button minimum widths.
     let unit = theme.spacing.extra_large;
-    let name_min = unit * 8.;
-    let size_width = if width >= unit * 7. + gap * 3. {
-        unit * 3.
+    let name_min = unit * ui_size::NAME_EM;
+    let size_width = if width >= unit * ui_size::METADATA_EM + gap * 3. {
+        unit * ui_size::SIZE_EM
     } else {
         0.
     };
-    let kind_width = if width >= name_min + unit * 7. + gap * 4. {
-        unit * 4.
+    let kind_width = if width >= name_min + unit * ui_size::METADATA_EM + gap * 4. {
+        unit * ui_size::KIND_EM
     } else {
         0.
     };
-    let date_width = if width >= name_min + unit * 13. + gap * 5. {
-        unit * 6.
+    let date_width = if width >= name_min + unit * (ui_size::METADATA_EM + ui_size::DATE_EM) + gap * 5. {
+        unit * ui_size::DATE_EM
     } else {
         0.
     };
@@ -2062,7 +2064,7 @@ fn hit_test(layout: &Layout, point: Point, state: &FilesState) -> Option<HitTarg
         for (index, row) in state.folder_tree.rows().iter().enumerate() {
             let rect = tree_row_rect(layout, state, index);
             if rect.contains(point) {
-                let indent = (row.depth as f32 * 16.0).min((layout.sidebar_width - 90.0).max(0.0));
+                let indent = (row.depth as f32 * UiSpacing::DEFAULT.large).min((layout.sidebar_width - ui_size::TREE_MIN_CONTENT).max(0.0));
                 return Some(
                     if point.x < rect.origin.x + indent + layout.disclosure_width() && row.expandable {
                         HitTarget::TreeExpand(index)
@@ -2094,7 +2096,7 @@ fn hit_test(layout: &Layout, point: Point, state: &FilesState) -> Option<HitTarg
                 let left = layout.content.origin.x + layout.grid.side;
                 let x = point.x - left;
                 let y =
-                    point.y - layout.content.origin.y - header_height - 12.0 + state.scroll;
+                    point.y - layout.content.origin.y - header_height - UiSpacing::DEFAULT.medium + state.scroll;
                 if y >= 0.0
                     && x >= 0.0
                     && (x / layout.metrics.grid_cell.width) < columns as f32
@@ -2127,7 +2129,7 @@ fn maximum_scroll(layout: &Layout, state: &FilesState) -> f32 {
         ViewMode::Grid => {
             let columns = grid_column_count(&layout);
             layout.header_height(ViewMode::Grid)
-                + 20.0
+                + ui_size::GRID_VERTICAL_PADDING
                 + count.div_ceil(columns) as f32 * layout.metrics.grid_cell.height
         }
     };

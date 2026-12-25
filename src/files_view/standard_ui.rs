@@ -1,4 +1,6 @@
 //! Files composes standard controls here; filesystem operations stay in FilesView.
+use viewkit::theme::component_metrics::browser as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use super::*;
 use crate::folder_tree::{TreeAction, TreeMove, TreeTypeAhead, move_focus};
 use viewkit::accessibility::{AccessibilityNode, AccessibilityRole};
@@ -296,7 +298,7 @@ enum FileImage {
 }
 impl View for FileImage {
     fn measure(&self, constraints: Constraints, _: &mut MeasureContext<'_>) -> Size {
-        constraints.constrain(Size::new(20., 20.))
+        constraints.constrain(Size::new(ui_size::ICON, ui_size::ICON))
     }
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         match self {
@@ -363,7 +365,7 @@ fn folder_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
         if bounds.intersection(layout.sidebar).is_none() {
             continue;
         }
-        let indent = (row.depth as f32 * 16.).min((layout.sidebar_width - 90.).max(0.));
+        let indent = (row.depth as f32 * UiSpacing::DEFAULT.large).min((layout.sidebar_width - ui_size::TREE_MIN_CONTENT).max(0.));
         let title = if row.depth == 0 {
             tree_root_title(&row.path, &state.home_directory, state.language).into()
         } else {
@@ -580,9 +582,9 @@ pub(super) fn paint_sidebar(layout: &Layout, state: &FilesState, context: &mut P
         .paint(layout.favorite_heading(state.sidebar_scroll), context);
     VStack::new().child(viewkit::prelude::Divider::new()).paint(
         Rect::new(
-            layout.sidebar.origin.x + 12.,
-            tree_start_y(layout, state) - 12.,
-            layout.sidebar_width - 24.,
+            layout.sidebar.origin.x + UiSpacing::DEFAULT.medium,
+            tree_start_y(layout, state) - UiSpacing::DEFAULT.medium,
+            layout.sidebar_width - UiSpacing::DEFAULT.extra_large,
             1.,
         ),
         context,
@@ -623,7 +625,7 @@ fn entry_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
                     + (index % columns) as f32 * layout.metrics.grid_cell.width,
                 layout.content.origin.y
                     + layout.header_height(ViewMode::Grid)
-                    + 12.
+                    + UiSpacing::DEFAULT.medium
                     + (index / columns) as f32 * layout.metrics.grid_cell.height
                     - state.scroll,
                 layout.metrics.grid_cell.width,
@@ -636,9 +638,9 @@ fn name_rect(grid: GridInsets, bounds: Rect, mode: ViewMode, grid_name_height: f
     if mode == ViewMode::List {
         let column = list_columns(bounds)[0];
         Rect::new(
-            column.origin.x + 24.,
+            column.origin.x + UiSpacing::DEFAULT.extra_large,
             bounds.origin.y,
-            (column.size.width - 24.).max(0.),
+            (column.size.width - UiSpacing::DEFAULT.extra_large).max(0.),
             bounds.size.height,
         )
     } else {
@@ -666,9 +668,9 @@ impl View for EntryContent {
             let col = list_columns(bounds)[0];
             Rect::new(
                 col.origin.x,
-                bounds.origin.y + (bounds.size.height - 18.) * 0.5,
-                18.,
-                18.,
+                bounds.origin.y + (bounds.size.height - ui_size::CAPTION_HEIGHT) * 0.5,
+                ui_size::CAPTION_HEIGHT,
+                ui_size::CAPTION_HEIGHT,
             )
         } else {
             Rect::new(
