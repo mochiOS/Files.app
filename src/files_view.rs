@@ -37,12 +37,33 @@ const FILE_SVG: &[u8] = include_bytes!("../resources/icons/file.svg");
 const APPLICATION_SVG: &[u8] = include_bytes!("../resources/icons/application.svg");
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-const GRID_TITLE_TOP: f32 = 16.0;
-const GRID_TITLE_BOTTOM: f32 = 12.0;
-const GRID_SIDE_INSET: f32 = 24.0;
-const GRID_NAME_INSET: f32 = 6.0;
-const GRID_NAME_TOP: f32 = 78.0;
-const GRID_NAME_MINIMUM_HEIGHT: f32 = 28.0;
+#[derive(Clone, Copy, Debug)]
+struct GridInsets {
+    top: f32,
+    bottom: f32,
+    side: f32,
+    label: f32,
+    artwork: f32,
+    artwork_top: f32,
+}
+
+impl GridInsets {
+    fn new(theme: &Theme) -> Self {
+        Self {
+            top: theme.spacing.large,
+            bottom: theme.spacing.medium,
+            side: theme.spacing.extra_large,
+            label: theme.spacing.medium / 2.0,
+            artwork: theme.layout.avatar_size * 2.0,
+            artwork_top: theme.spacing.small,
+        }
+    }
+
+    fn label_top(self) -> f32 {
+        self.artwork_top + self.artwork + self.label
+    }
+}
+
 const CONTEXT_COMMAND_OPEN: u32 = 1;
 const CONTEXT_COMMAND_RELOAD: u32 = 2;
 const CONTEXT_COMMAND_NEW_FOLDER: u32 = 3;
@@ -1759,6 +1780,7 @@ struct Layout {
     favorite_pitch: f32,
     heading_height: f32,
     list_header_height: f32,
+    grid: GridInsets,
     grid_title_height: f32,
     grid_name_height: f32,
     tree_pitch: f32,
@@ -1805,7 +1827,8 @@ impl Layout {
             .max(heading_height + theme.spacing.small);
         let mut metrics = InteractionMetrics::new(theme, environment.input_mode);
         let name_style = theme.typography.style(grid_name_role(environment.input_mode));
-        let grid_name_height = GRID_NAME_MINIMUM_HEIGHT
+        let grid = GridInsets::new(theme);
+        let grid_name_height = theme.layout.compact_control_height
             .max((name_style.line_height.max(name_style.size) * font_scale).ceil());
         let touch = environment.input_mode == InputMode::Touch;
         let stacked_toolbar = touch
@@ -1838,14 +1861,14 @@ impl Layout {
             files_split(EmptyView, EmptyView, sidebar_policy, &sidebar_resize)
                 .content_regions(body, theme);
         let sidebar_width = sidebar.size.width;
-        let grid_width = (content.size.width - GRID_SIDE_INSET * 2.0).max(1.0);
-        let name_insets = GRID_NAME_INSET * 2.0;
+        let grid_width = (content.size.width - grid.side * 2.0).max(1.0);
+        let name_insets = grid.label * 2.0;
         metrics.grid_cell.width = ((metrics.grid_cell.width - name_insets) * font_scale.max(1.0)
             + name_insets)
             .ceil()
             .min(grid_width);
         metrics.grid_cell.height = metrics.grid_cell.height.max(
-            GRID_NAME_TOP + grid_name_height + theme.spacing.extra_small,
+            grid.label_top() + grid_name_height + theme.spacing.extra_small,
         );
         let status_height = (heading_height + 6.0).min(content.size.height);
         Self {
@@ -1856,6 +1879,7 @@ impl Layout {
             favorite_pitch: metrics.sidebar_row_height,
             heading_height,
             list_header_height,
+            grid,
             grid_title_height,
             grid_name_height,
             tree_pitch: if touch { metrics.row_height } else { 32.0 },
@@ -1896,7 +1920,7 @@ impl Layout {
     fn header_height(&self, mode: ViewMode) -> f32 {
         match mode {
             ViewMode::List => self.list_header_height,
-            ViewMode::Grid => GRID_TITLE_TOP + self.grid_title_height + GRID_TITLE_BOTTOM,
+            ViewMode::Grid => self.grid.top + self.grid_title_height + self.grid.bottom,
         }
     }
 
@@ -2067,7 +2091,7 @@ fn hit_test(layout: &Layout, point: Point, state: &FilesState) -> Option<HitTarg
             }
             ViewMode::Grid => {
                 let columns = grid_column_count(&layout);
-                let left = layout.content.origin.x + GRID_SIDE_INSET;
+                let left = layout.content.origin.x + layout.grid.side;
                 let x = point.x - left;
                 let y =
                     point.y - layout.content.origin.y - header_height - 12.0 + state.scroll;
@@ -2118,7 +2142,7 @@ fn grid_name_role(input: InputMode) -> TextRole {
 }
 
 fn grid_column_count(layout: &Layout) -> usize {
-    ((layout.content.size.width - GRID_SIDE_INSET * 2.0) / layout.metrics.grid_cell.width)
+    ((layout.content.size.width - layout.grid.side * 2.0) / layout.metrics.grid_cell.width)
         .floor()
         .max(1.0) as usize
 }

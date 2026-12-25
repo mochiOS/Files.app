@@ -324,7 +324,7 @@ fn sidebar_image(state: &FilesState, icon: SidebarIcon) -> impl View + 'static {
             .cloned()
             .map(FileImage::Vector)
             .unwrap_or(FileImage::Missing)
-            .frame(20., 20.),
+            .frame(Theme::current().layout.control_icon_size, Theme::current().layout.control_icon_size),
     )
 }
 
@@ -619,7 +619,7 @@ fn entry_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
             let columns = grid_column_count(layout);
             Rect::new(
                 layout.content.origin.x
-                    + GRID_SIDE_INSET
+                    + layout.grid.side
                     + (index % columns) as f32 * layout.metrics.grid_cell.width,
                 layout.content.origin.y
                     + layout.header_height(ViewMode::Grid)
@@ -632,7 +632,7 @@ fn entry_rect(layout: &Layout, state: &FilesState, index: usize) -> Rect {
         }
     }
 }
-fn name_rect(bounds: Rect, mode: ViewMode, grid_name_height: f32) -> Rect {
+fn name_rect(grid: GridInsets, bounds: Rect, mode: ViewMode, grid_name_height: f32) -> Rect {
     if mode == ViewMode::List {
         let column = list_columns(bounds)[0];
         Rect::new(
@@ -643,14 +643,15 @@ fn name_rect(bounds: Rect, mode: ViewMode, grid_name_height: f32) -> Rect {
         )
     } else {
         Rect::new(
-            bounds.origin.x + GRID_NAME_INSET,
-            bounds.origin.y + GRID_NAME_TOP,
-            (bounds.size.width - GRID_NAME_INSET * 2.0).max(0.0),
+            bounds.origin.x + grid.label,
+            bounds.origin.y + grid.label_top(),
+            (bounds.size.width - grid.label * 2.0).max(0.0),
             grid_name_height,
         )
     }
 }
 struct EntryContent {
+    grid: GridInsets,
     grid_name_height: f32,
     entry: FileEntry,
     image: FileImage,
@@ -660,7 +661,7 @@ struct EntryContent {
 }
 impl View for EntryContent {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        let name = name_rect(bounds, self.mode, self.grid_name_height);
+        let name = name_rect(self.grid, bounds, self.mode, self.grid_name_height);
         let image = if self.mode == ViewMode::List {
             let col = list_columns(bounds)[0];
             Rect::new(
@@ -671,10 +672,10 @@ impl View for EntryContent {
             )
         } else {
             Rect::new(
-                bounds.origin.x + (bounds.size.width - 64.) * 0.5,
-                bounds.origin.y + 8.,
-                64.,
-                64.,
+                bounds.origin.x + (bounds.size.width - self.grid.artwork) * 0.5,
+                bounds.origin.y + self.grid.artwork_top,
+                self.grid.artwork,
+                self.grid.artwork,
             )
         };
         self.image.paint(image, context);
@@ -773,6 +774,7 @@ fn content_rows(layout: &Layout, state: &FilesState) -> Vec<Placed> {
                     state.browser.view_mode() == ViewMode::List && index + 1 < entries.len(),
                 )
                 .content(EntryContent {
+                    grid: layout.grid,
                     grid_name_height: layout.grid_name_height,
                     entry: (*entry).clone(),
                     image: file_image(state, entry),
@@ -797,6 +799,7 @@ fn rename_field(layout: &Layout, state: &FilesState) -> Option<Placed> {
         .position(|entry| entry.path == edit.path)?;
     Some(Placed::new(
         name_rect(
+            layout.grid,
             entry_rect(layout, state, index),
             state.browser.view_mode(),
             layout.grid_name_height,
@@ -882,9 +885,9 @@ pub(super) fn paint_content(layout: &Layout, state: &FilesState, context: &mut P
         .single_line(true)
         .paint(
             Rect::new(
-                layout.content.origin.x + GRID_SIDE_INSET,
-                layout.content.origin.y + GRID_TITLE_TOP,
-                (layout.content.size.width - GRID_SIDE_INSET * 2.).max(0.0),
+                layout.content.origin.x + layout.grid.side,
+                layout.content.origin.y + layout.grid.top,
+                (layout.content.size.width - layout.grid.side * 2.).max(0.0),
                 layout.grid_title_height,
             ),
             context,
